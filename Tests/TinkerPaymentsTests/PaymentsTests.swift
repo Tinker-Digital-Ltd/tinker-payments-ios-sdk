@@ -1,0 +1,214 @@
+import XCTest
+@testable import TinkerPayments
+
+final class PaymentsTests: XCTestCase {
+    private var transport: StubTransport!
+    private var store: FakeStore!
+    private var sheet: FakeSheet!
+    private var clock: FakeClock!
+    private let paymentID = "4ec953c1-887c-5859-9877-a4d023f920e3"
+    private let checkout = decodeMethod(#"{"method":"checkout","name":"Pay online","fields":[{"name":"email","required":true}],"completes":"redirect"}"#)
+    private let mobile = decodeMethod(#"{"method":"mobile_money","name":"Mobile money","fields":[{"name":"phone","required":true}],"completes":"await_customer"}"#)
+
+    override func setUp() {
+        transport = StubTransport()
+        store = FakeStore()
+        sheet = FakeSheet()
+        clock = FakeClock()
+        transport.stub("GET client/customer", fixture: "customer")
+        transport.stub("POST client/payments", status: 201, fixture: "payment_redirect")
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_pending")
+    }
+
+    private func engine(signedIn: Bool = true) -> Engine {
+        makeEngine(transport, store, tokens: InMemoryTokenStore(signedIn ? "tok" : nil), sheet: sheet, clock: clock)
+    }
+
+    private func json(_ name: String, _ status: Int = 200) -> StubResponse { .json(status, fixture(name)) }
+
+    private func grantAfterBefore() {
+        transport.stubSequence("GET client/customer", [json("customer")])
+        transport.stub("GET client/customer", fixture: "customer_pro")
+    }
+
+    private func assertSuccess(_ result: PaymentResult, file: StaticString = #filePath, line: UInt = #line) {
+        guard case .success(let info) = result else { return XCTFail("expected success, got \(result)", file: file, line: line) }
+        XCTAssertNotNil(info.entitlements.active["pro_plus"], file: file, line: line)
+    }
+
+    func testRedirectSuccessClosesTheSheet() async throws {
+        grantAfterBefore()
+        transport.stubSequence("GET client/payments/\(paymentID)", [json("payment_pending"), json("payment_success")])
+        let result = try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init(email: "a@b.c"))
+        assertSuccess(result)
+        XCTAssertEqual(sheet.presented.map(\.absoluteString), ["https://checkout.example.test/session/2"])
+        XCTAssertEqual(sheet.dismissals, 1)
+        XCTAssertEqual(clock.sleeps.first, 2.5)
+    }
+
+    func testRequestBodyAndHeaders() async throws {
+        grantAfterBefore()
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        let engine = engine()
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        _ = try await engine.pay(
+            body: ["offering": package.offeringIdentifier, "package": package.identifier, "presented_offering_id": package.offeringIdentifier],
+            method: checkout, details: .init(phone: "254712345678", email: "a@b.c", name: "Ada", country: "KE"))
+        let request = transport.requests(to: "POST client/payments")[0]
+        let body = transport.body(of: request)
+        XCTAssertEqual(body["offering"] as? String, "default")
+        XCTAssertEqual(body["package"] as? String, "monthly")
+        XCTAssertEqual(body["method"] as? String, "checkout")
+        XCTAssertEqual(body["phone"] as? String, "254712345678")
+        XCTAssertEqual(body["email"] as? String, "a@b.c")
+        XCTAssertEqual(body["name"] as? String, "Ada")
+        XCTAssertEqual(body["country"] as? String, "KE")
+        XCTAssertNil(body["return_url"])
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertNotNil(UUID(uuidString: request.value(forHTTPHeaderField: "Idempotency-Key") ?? ""))
+    }
+
+    func testCustomerClosesTheSheetEarly() async throws {
+        clock.onSleep = { [sheet] _ in sheet!.closeByCustomer() }
+        let result = try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init())
+        guard case .cancelled = result else { return XCTFail("expected cancelled, got \(result)") }
+        XCTAssertEqual(transport.requests(to: "GET client/payments/\(paymentID)").count, 2)
+        XCTAssertEqual(sheet.dismissals, 1)
+    }
+
+    func testCustomerClosesTheSheetButPaymentCompleted() async throws {
+        grantAfterBefore()
+        clock.onSleep = { [sheet] _ in sheet!.closeByCustomer() }
+        transport.stubSequence("GET client/payments/\(paymentID)", [json("payment_pending"), json("payment_success")])
+        assertSuccess(try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+    }
+
+    func testMobileMoneySuccessWithoutSheet() async throws {
+        grantAfterBefore()
+        let id = "0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0"
+        transport.stub("POST client/payments", status: 201, fixture: "payment_await_customer")
+        transport.stubSequence("GET client/payments/\(id)", [json("payment_pending"), json("payment_pending"), json("payment_success")])
+        let result = try await engine().pay(body: ["product_id": "p1"], method: mobile, details: .init(phone: "254712345678"))
+        assertSuccess(result)
+        XCTAssertTrue(sheet.presented.isEmpty)
+        XCTAssertEqual(transport.requests(to: "GET client/payments/\(id)").count, 3)
+    }
+
+    func testMobileMoneyTimesOutAsPending() async throws {
+        let id = "0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0"
+        transport.stub("POST client/payments", status: 201, fixture: "payment_await_customer")
+        transport.stub("GET client/payments/\(id)", fixture: "payment_pending")
+        let result = try await engine().pay(body: ["product_id": "p1"], method: mobile, details: .init())
+        guard case .pending(let pendingID) = result else { return XCTFail("expected pending, got \(result)") }
+        XCTAssertEqual(pendingID, "0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0")
+        XCTAssertEqual(clock.sleeps.reduce(0, +), 120, accuracy: 0.001)
+    }
+
+    func testFinalPaymentWithoutNextActionIsReadOnce() async throws {
+        grantAfterBefore()
+        transport.stub("POST client/payments", status: 201, fixture: "payment_success")
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        assertSuccess(try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+        XCTAssertTrue(sheet.presented.isEmpty)
+        XCTAssertEqual(transport.requests(to: "GET client/payments/\(paymentID)").count, 1)
+    }
+
+    func testFailedPayment() async throws {
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_failed")
+        let result = try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init())
+        guard case .failed(let status) = result else { return XCTFail("expected failed, got \(result)") }
+        XCTAssertEqual(status, "failed")
+        XCTAssertEqual(sheet.dismissals, 1)
+    }
+
+    func testIdempotencyKeyIsReusedOnNetworkErrorAndAccepted() async throws {
+        grantAfterBefore()
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        transport.stubSequence("POST client/payments", [.failure(URLError(.timedOut)), json("payment_accepted", 202), json("payment_redirect", 201)])
+        assertSuccess(try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+        let requests = transport.requests(to: "POST client/payments")
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(Set(requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }).count, 1)
+        XCTAssertEqual(Set(requests.map { String(data: $0.httpBody!, encoding: .utf8)! }).count, 1)
+    }
+
+    func testEachPayCallUsesANewKey() async throws {
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_failed")
+        let engine = engine()
+        _ = try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init())
+        _ = try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init())
+        let keys = transport.requests(to: "POST client/payments").map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(Set(keys).count, 2)
+    }
+
+    func testActiveSubscriptionIsFollowedThroughCustomerInfo() async throws {
+        grantAfterBefore()
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
+        XCTAssertTrue(transport.requests(to: "GET client/payments/50a26ef2-07f1-474b-8d00-7a5eec861d83").isEmpty)
+    }
+
+    func testPendingSubscriptionWaitsForTheEntitlement() async throws {
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription_pending")
+        transport.stubSequence("GET client/customer", [json("customer"), json("customer"), json("customer")])
+        transport.stub("GET client/customer", fixture: "customer_pro")
+        assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
+        XCTAssertEqual(sheet.presented.map(\.absoluteString), ["https://checkout.example.test/session/3"])
+        XCTAssertEqual(sheet.dismissals, 1)
+        XCTAssertTrue(transport.requests(to: "GET client/payments/50a26ef2-07f1-474b-8d00-7a5eec861d83").isEmpty)
+    }
+
+    func testAnonymousCustomerNeedsLogIn() async throws {
+        let engine = engine(signedIn: false)
+        do { _ = try await engine.paymentMethods(currency: nil, country: nil); XCTFail() } catch TinkerError.loginRequired {}
+        do { _ = try await engine.pay(body: [:], method: checkout, details: .init()); XCTFail() } catch TinkerError.loginRequired {}
+        do { _ = try await engine.cancelSubscription(id: "s1"); XCTFail() } catch TinkerError.loginRequired {}
+        XCTAssertTrue(transport.requests(to: "POST client/payments").isEmpty)
+        XCTAssertTrue(TinkerError.loginRequired.localizedDescription.contains("logIn"))
+    }
+
+    func testUseStoreBillingMapping() async throws {
+        transport.stub("POST client/payments", status: 409, fixture: "error_use_store_billing")
+        do { _ = try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()); XCTFail() } catch TinkerError.useStoreBilling {}
+        XCTAssertTrue(TinkerError.useStoreBilling.localizedDescription.contains("purchase(_:)"))
+        XCTAssertEqual(transport.requests(to: "POST client/payments").count, 1)
+    }
+
+    func testWalletMethodsAreFilteredAndRejected() async throws {
+        transport.stub("GET client/payment_methods", fixture: "payment_methods_usd")
+        let methods = try await engine().paymentMethods(currency: "USD", country: "KE")
+        XCTAssertEqual(methods.map(\.method), ["checkout", "bnpl"])
+        let query = transport.requests(to: "GET client/payment_methods")[0].url!.query
+        XCTAssertEqual(query, "currency=USD&country=KE")
+
+        let wallet = decodeMethod(#"{"method":"apple_pay","name":"Apple Pay","fields":[],"completes":"wallet"}"#)
+        do { _ = try await engine().pay(body: ["product_id": "p1"], method: wallet, details: .init()); XCTFail() } catch TinkerError.walletNotSupported {}
+    }
+
+    func testMobileMoneyMethodsDecode() async throws {
+        transport.stub("GET client/payment_methods", fixture: "payment_methods_kes")
+        let methods = try await engine().paymentMethods(currency: "KES", country: nil)
+        XCTAssertEqual(methods.first?.fields, [.init(name: "phone", required: true)])
+        XCTAssertEqual(methods.first?.completes, "await_customer")
+    }
+
+    func testCancelSubscriptionRefreshesCustomerInfo() async throws {
+        transport.stub("POST client/subscriptions/50a26ef2/cancel", fixture: "cancel_ok")
+        transport.stub("GET client/customer", fixture: "customer_pro")
+        let info = try await engine().cancelSubscription(id: "50a26ef2")
+        XCTAssertEqual(info.externalCustomerId, "user_42")
+        XCTAssertEqual(transport.requests(to: "POST client/subscriptions/50a26ef2/cancel").count, 1)
+    }
+
+    func testCancelStoreBilledSubscription() async throws {
+        transport.stub("POST client/subscriptions/s1/cancel", status: 409, fixture: "error_store_billed_subscription")
+        do { _ = try await engine().cancelSubscription(id: "s1"); XCTFail() } catch let error as TinkerError {
+            XCTAssertEqual(error.apiCode, "STORE_BILLED_SUBSCRIPTION")
+            XCTAssertTrue(error.localizedDescription.contains("showManageSubscriptions"))
+        }
+    }
+}
+
+private func decodeMethod(_ json: String) -> PaymentMethod {
+    try! JSONDecoder().decode(PaymentMethod.self, from: Data(json.utf8))
+}

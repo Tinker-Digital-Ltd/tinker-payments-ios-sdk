@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "data": {
+    "operation_id": "op_1",
+    "execution_status": "in_progress",
+    "retry_allowed": true
+  }
+}

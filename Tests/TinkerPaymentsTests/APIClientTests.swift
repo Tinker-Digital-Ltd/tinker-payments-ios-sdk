@@ -64,7 +64,7 @@ final class APIClientTests: XCTestCase {
         let request = StubURLProtocol.lastRequest!
         XCTAssertEqual(request.url?.absoluteString, "https://sandbox-api.tinkerpayments.com/v1/client/customer")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Public-Key"), "pk_test_abc")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Tinker-SDK"), "ios/0.1.0")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Tinker-SDK"), "ios/0.2.0")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Anonymous-Id"), "$anonymous:abc")
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
     }

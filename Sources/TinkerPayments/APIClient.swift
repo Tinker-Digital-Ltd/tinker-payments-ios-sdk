@@ -12,7 +12,7 @@ extension URLSession: HTTPTransport {
 }
 
 enum SDKInfo {
-    static let version = "0.1.0"
+    static let version = "0.2.0"
 }
 
 struct APIClient: Sendable {
@@ -36,7 +36,7 @@ struct APIClient: Sendable {
 
     /// Sends `token` as a bearer token, or else `anonymousID`. Login sends both.
     func request<T: Decodable & Sendable>(
-        _ method: String, _ path: String, body: [String: Any]? = nil, token: String?, anonymousID: String?
+        _ method: String, _ path: String, body: [String: Any]? = nil, headers: [String: String] = [:], token: String?, anonymousID: String?
     ) async throws -> T {
         guard let url = URL(string: baseURL + path) else {
             throw TinkerError.api(code: nil, message: "Invalid base URL \(baseURL)", status: 0)
@@ -48,6 +48,7 @@ struct APIClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let anonymousID { request.setValue(anonymousID, forHTTPHeaderField: "X-Anonymous-Id") }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -83,6 +84,9 @@ struct APIClient: Sendable {
     }
 
     static func decode<T: Decodable>(_ data: Data, status: Int, retryAfter: TimeInterval? = nil) throws -> T {
+        if status == 202 {
+            throw TinkerError.api(code: "REQUEST_IN_PROGRESS", message: "Tinker is still processing this request", status: 202, retryAfter: retryAfter)
+        }
         let envelope: Envelope<T>?
         if status < 400 {
             do {

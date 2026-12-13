@@ -15,6 +15,12 @@ public enum TinkerError: Error, LocalizedError {
     case unverifiedTransaction
     /// StoreKit failed.
     case store(underlying: Error)
+    /// Tinker Pay needs a signed-in customer.
+    case loginRequired
+    /// The product must be bought with the App Store.
+    case useStoreBilling
+    /// Wallet payment methods are not supported in this version.
+    case walletNotSupported
 
     public var errorDescription: String? {
         switch self {
@@ -32,6 +38,12 @@ public enum TinkerError: Error, LocalizedError {
             return "Package \(package) has no App Store product ID. Add one under the product's store product IDs in the Tinker dashboard."
         case .unverifiedTransaction:
             return "StoreKit could not verify this transaction, so it was not sent to Tinker. Try again or restore purchases."
+        case .loginRequired:
+            return "Tinker Pay needs a signed-in customer. Call Tinker.shared.logIn(customerToken:) first."
+        case .useStoreBilling:
+            return "This product must be bought with purchase(_:) inside the app, or the merchant must allow Tinker Pay for digital products in Purchase rules in the Tinker dashboard."
+        case .walletNotSupported:
+            return "Wallet payment methods (Apple Pay, Google Pay) are not supported in this version. Use a method from paymentMethods(), which leaves them out."
         case .store(let error):
             return "StoreKit failed: \(error.localizedDescription)"
         }
@@ -57,6 +69,8 @@ public enum TinkerError: Error, LocalizedError {
         "TRANSACTION_ALREADY_CLAIMED": "This purchase belongs to another customer. Call restorePurchases().",
         "RECEIPT_ALREADY_IN_USE": "This purchase belongs to another customer and your restore behavior keeps it there.",
         "STORE_UNAVAILABLE": "Apple could not be reached or refused the saved credentials. Check the credentials and retry; the purchase is retried on next launch.",
+        "PAYMENT_METHOD_NOT_AVAILABLE": "Call paymentMethods(currency:country:) and pay with a method it lists.",
+        "STORE_BILLED_SUBSCRIPTION": "This subscription is billed by the App Store. Call showManageSubscriptions().",
         "RATE_LIMIT_EXCEEDED": "Too many requests. Wait a minute and retry."
     ]
 }

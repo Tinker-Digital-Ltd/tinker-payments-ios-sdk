@@ -10,18 +10,20 @@ actor Engine {
     private let api: APIClient
     private let store: StoreKitClient
     private let defaults: UserDefaults
-    private let log: Log
+    let log: Log
     private let now: @Sendable () -> Date
     private let publish: @Sendable (CustomerInfo) -> Void
     private let tokens: TokenStore
+    let sheet: PaymentSheet
+    let clock: PaymentClock
     private var anonymousID: String
-    private var token: String?
+    private(set) var token: String?
     private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
     private var listener: Task<Void, Never>?
 
     init(
-        api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, log: Log,
+        api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
         self.api = api
@@ -31,6 +33,8 @@ actor Engine {
         self.now = now
         self.publish = publish
         self.tokens = tokens
+        self.sheet = sheet
+        self.clock = clock
         token = tokens.load()
         anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
         defaults.set(anonymousID, forKey: Self.anonymousIDKey)
@@ -196,14 +200,16 @@ actor Engine {
         }
     }
 
-    private func send<T: Decodable & Sendable>(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> T {
+    func send<T: Decodable & Sendable>(
+        _ method: String, _ path: String, body: [String: Any]? = nil, headers: [String: String] = [:]
+    ) async throws -> T {
         do {
-            return try await api.request(method, path, body: body, token: token, anonymousID: token == nil ? anonymousID : nil)
+            return try await api.request(method, path, body: body, headers: headers, token: token, anonymousID: token == nil ? anonymousID : nil)
         } catch let error as TinkerError where error.httpStatus == 401 && token != nil && tokenProvider != nil {
             let fresh = try await tokenProvider!()
             token = fresh
             tokens.save(fresh)
-            return try await api.request(method, path, body: body, token: fresh, anonymousID: nil)
+            return try await api.request(method, path, body: body, headers: headers, token: fresh, anonymousID: nil)
         }
     }
 
@@ -239,7 +245,7 @@ actor Engine {
 
     private struct Received: Decodable { let received: Bool }
 
-    private func remember(_ info: CustomerInfo) -> CustomerInfo {
+    func remember(_ info: CustomerInfo) -> CustomerInfo {
         let previous = cachedCustomerInfo()
         if let data = try? Coding.encoder.encode(info) {
             defaults.set(data, forKey: Self.customerInfoKey + anonymousID)

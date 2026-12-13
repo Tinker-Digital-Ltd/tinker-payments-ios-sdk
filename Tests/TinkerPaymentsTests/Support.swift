@@ -131,6 +131,32 @@ final class InMemoryTokenStore: TokenStore, @unchecked Sendable {
     func save(_ token: String?) { lock.withLock { self.token = token } }
 }
 
+final class FakeSheet: PaymentSheet, @unchecked Sendable {
+    private let lock = NSLock()
+    private var onClose: (@Sendable () -> Void)?
+    private(set) var presented: [URL] = []
+    private(set) var dismissals = 0
+
+    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) {
+        lock.withLock { presented.append(url); self.onClose = onClose }
+    }
+
+    @MainActor func dismiss() { lock.withLock { dismissals += 1 } }
+
+    func closeByCustomer() { lock.withLock { onClose }?() }
+}
+
+final class FakeClock: PaymentClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var sleeps: [TimeInterval] = []
+    var onSleep: (@Sendable (Int) -> Void)?
+
+    func sleep(_ seconds: TimeInterval) async throws {
+        let count = lock.withLock { () -> Int in sleeps.append(seconds); return sleeps.count }
+        onSleep?(count)
+    }
+}
+
 func makeDefaults() -> UserDefaults {
     let name = "tinker-tests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!
@@ -139,11 +165,11 @@ func makeDefaults() -> UserDefaults {
 }
 
 func makeEngine(
-    _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(),
+    _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(), sheet: PaymentSheet = FakeSheet(), clock: PaymentClock = FakeClock(),
     now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
 ) -> Engine {
     Engine(
-        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens,
+        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens, sheet: sheet, clock: clock,
         log: Log(level: .off), now: now, publish: publish)
 }
 

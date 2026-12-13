@@ -1,0 +1,15 @@
+{
+  "success": false,
+  "error": {
+    "code": "PAYMENT_METHOD_NOT_AVAILABLE",
+    "message": "This payment method is not available for the product's currency and country",
+    "details": {
+      "method": "mobile_money",
+      "currency": "USD"
+    }
+  },
+  "meta": {
+    "timestamp": "2026-01-15T10:00:05Z",
+    "environment": "PRODUCTION"
+  }
+}

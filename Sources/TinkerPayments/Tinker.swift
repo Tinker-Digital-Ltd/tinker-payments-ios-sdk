@@ -16,7 +16,7 @@ public final class Tinker: @unchecked Sendable {
         shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil) {
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock()) {
         guard publicKey.hasPrefix("pk_") else {
             Log(level: logLevel).error("The public key must start with pk_test_ or pk_live_")
             return
@@ -24,7 +24,7 @@ public final class Tinker: @unchecked Sendable {
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
             tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
-            log: Log(level: logLevel), publish: { [updates] in updates.send($0) })
+            sheet: sheet, clock: clock, log: Log(level: logLevel), publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
         self.engine = engine
@@ -87,6 +87,30 @@ public final class Tinker: @unchecked Sendable {
     @discardableResult
     public func setAttributes(_ attributes: [String: String?]) async throws -> CustomerInfo {
         try await current().setAttributes(attributes)
+    }
+
+    /// The Tinker Pay methods (card, mobile money, bank...) available for a currency and country.
+    /// Wallet methods are left out. Needs a signed-in customer.
+    public func paymentMethods(currency: String? = nil, country: String? = nil) async throws -> [PaymentMethod] {
+        try await current().paymentMethods(currency: currency, country: country)
+    }
+
+    /// Pays for a package with Tinker Pay. Needs a signed-in customer. Use `purchase(_:)` for digital goods in the app.
+    public func pay(_ package: Package, method: PaymentMethod, details: PaymentDetails = .init()) async throws -> PaymentResult {
+        try await current().pay(
+            body: ["offering": package.offeringIdentifier, "package": package.identifier, "presented_offering_id": package.offeringIdentifier],
+            method: method, details: details)
+    }
+
+    /// Pays for a Tinker product with Tinker Pay. Needs a signed-in customer.
+    public func pay(productID: String, method: PaymentMethod, details: PaymentDetails = .init()) async throws -> PaymentResult {
+        try await current().pay(body: ["product_id": productID], method: method, details: details)
+    }
+
+    /// Cancels a Tinker-billed subscription at the end of the period. `id` is the `paymentID` of a subscription payment.
+    @discardableResult
+    public func cancelSubscription(id: String) async throws -> CustomerInfo {
+        try await current().cancelSubscription(id: id)
     }
 
     /// Buys a package: shows the App Store sheet, sends the transaction to Tinker, then finishes it.
