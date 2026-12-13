@@ -1,6 +1,8 @@
 import Foundation
 import StoreKit
 
+typealias TokenProvider = @Sendable () async throws -> String
+
 actor Engine {
     private static let anonymousIDKey = "com.tinkerpayments.anonymous_id"
     private static let customerInfoKey = "com.tinkerpayments.customer_info."
@@ -11,13 +13,15 @@ actor Engine {
     private let log: Log
     private let now: @Sendable () -> Date
     private let publish: @Sendable (CustomerInfo) -> Void
+    private let tokens: TokenStore
     private var anonymousID: String
     private var token: String?
+    private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
     private var listener: Task<Void, Never>?
 
     init(
-        api: APIClient, store: StoreKitClient, defaults: UserDefaults, log: Log,
+        api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, log: Log,
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
         self.api = api
@@ -26,6 +30,8 @@ actor Engine {
         self.log = log
         self.now = now
         self.publish = publish
+        self.tokens = tokens
+        token = tokens.load()
         anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
         defaults.set(anonymousID, forKey: Self.anonymousIDKey)
     }
@@ -46,15 +52,35 @@ actor Engine {
     }
 
     func logIn(customerToken: String) async throws -> CustomerInfo {
+        let info = try await performLogIn(customerToken)
+        tokenProvider = nil
+        return info
+    }
+
+    func logIn(tokenProvider provider: @escaping TokenProvider) async throws -> CustomerInfo {
+        let info: CustomerInfo
+        do {
+            info = try await performLogIn(try await provider())
+        } catch let error as TinkerError where error.httpStatus == 401 {
+            info = try await performLogIn(try await provider())
+        }
+        tokenProvider = provider
+        return info
+    }
+
+    private func performLogIn(_ customerToken: String) async throws -> CustomerInfo {
         let info: CustomerInfo = try await api.request(
             "POST", "client/login", token: customerToken, anonymousID: anonymousID)
         token = customerToken
+        tokens.save(customerToken)
         return remember(info)
     }
 
     func logOut() {
         defaults.removeObject(forKey: Self.customerInfoKey + anonymousID)
         token = nil
+        tokenProvider = nil
+        tokens.save(nil)
         anonymousID = Self.newAnonymousID()
         defaults.set(anonymousID, forKey: Self.anonymousIDKey)
     }
@@ -156,14 +182,29 @@ actor Engine {
         }
     }
 
+    private static let permanentlyInvalid: Set<String> = ["INVALID_STORE_TRANSACTION", "BUNDLE_ID_MISMATCH"]
+
     private func post(_ transaction: StoreTransaction, offering: String?) async throws -> CustomerInfo {
         var body: [String: Any] = ["store": "APP_STORE", "signed_transaction": transaction.jws]
         if let offering, !offering.isEmpty { body["presented_offering_id"] = offering }
-        return remember(try await send("POST", "client/purchases", body: body))
+        do {
+            return remember(try await send("POST", "client/purchases", body: body))
+        } catch let error as TinkerError where error.apiCode.map(Self.permanentlyInvalid.contains) == true {
+            log.error("Finishing a transaction Tinker will never accept: \(error.localizedDescription)")
+            await transaction.finish()
+            throw error
+        }
     }
 
     private func send<T: Decodable & Sendable>(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> T {
-        try await api.request(method, path, body: body, token: token, anonymousID: token == nil ? anonymousID : nil)
+        do {
+            return try await api.request(method, path, body: body, token: token, anonymousID: token == nil ? anonymousID : nil)
+        } catch let error as TinkerError where error.httpStatus == 401 && token != nil && tokenProvider != nil {
+            let fresh = try await tokenProvider!()
+            token = fresh
+            tokens.save(fresh)
+            return try await api.request(method, path, body: body, token: fresh, anonymousID: nil)
+        }
     }
 
     private func attach(_ products: [String: Product], to offerings: CustomerOfferings) -> CustomerOfferings {

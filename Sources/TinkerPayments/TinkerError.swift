@@ -7,7 +7,8 @@ public enum TinkerError: Error, LocalizedError {
     /// The request did not reach the Tinker backend.
     case network(underlying: Error)
     /// The backend answered with an error. `code` is the backend error code, for example `INVALID_STORE_TRANSACTION`.
-    case api(code: String?, message: String, status: Int)
+    /// Quote `requestID` to support. `retryAfter` is the `Retry-After` header in seconds.
+    case api(code: String?, message: String, status: Int, requestID: String? = nil, retryAfter: TimeInterval? = nil)
     /// The App Store did not return the product, or the package has no App Store product ID.
     case productUnavailable(productID: String?, package: String)
     /// StoreKit could not verify the transaction. It was not sent to Tinker and not finished.
@@ -21,9 +22,9 @@ public enum TinkerError: Error, LocalizedError {
             return "Tinker is not configured. Call Tinker.configure(publicKey:) with a pk_test_ or pk_live_ key at app start."
         case .network(let error):
             return "Could not reach Tinker: \(error.localizedDescription). Check the connection and the base URL."
-        case .api(let code, let message, let status):
+        case .api(let code, let message, let status, let requestID, _):
             let hint = code.flatMap { Self.hints[$0] } ?? (status == 429 ? Self.hints["RATE_LIMIT_EXCEEDED"] : nil)
-            return [message, hint.map { "To fix: \($0)" }, "(HTTP \(status)\(code.map { ", \($0)" } ?? ""))"]
+            return [message, hint.map { "To fix: \($0)" }, "(HTTP \(status)\(code.map { ", \($0)" } ?? "")\(requestID.map { ", request ID \($0)" } ?? ""))"]
                 .compactMap { $0 }.joined(separator: " ")
         case .productUnavailable(let productID?, let package):
             return "The App Store did not return product \(productID) (package \(package)). Check that the product status is Ready to Submit, that its ID is spelled exactly like this, that the app's bundle ID matches the App Store Connect app, and that the Paid Apps agreement is active."
@@ -34,6 +35,16 @@ public enum TinkerError: Error, LocalizedError {
         case .store(let error):
             return "StoreKit failed: \(error.localizedDescription)"
         }
+    }
+
+    var apiCode: String? {
+        if case .api(let code, _, _, _, _) = self { return code }
+        return nil
+    }
+
+    var httpStatus: Int? {
+        if case .api(_, _, let status, _, _) = self { return status }
+        return nil
     }
 
     private static let hints: [String: String] = [

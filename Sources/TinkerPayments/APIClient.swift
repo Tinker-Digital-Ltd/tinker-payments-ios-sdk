@@ -61,7 +61,9 @@ struct APIClient: Sendable {
         } catch {
             throw TinkerError.network(underlying: error)
         }
-        return try Self.decode(data, status: response.statusCode)
+        return try Self.decode(
+            data, status: response.statusCode,
+            retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init))
     }
 
     private struct Envelope<T: Decodable>: Decodable {
@@ -72,9 +74,15 @@ struct APIClient: Sendable {
         let success: Bool?
         let data: T?
         let error: Failure?
+        let meta: Meta?
     }
 
-    static func decode<T: Decodable>(_ data: Data, status: Int) throws -> T {
+    private struct Meta: Decodable {
+        let requestID: String?
+        enum CodingKeys: String, CodingKey { case requestID = "request_id" }
+    }
+
+    static func decode<T: Decodable>(_ data: Data, status: Int, retryAfter: TimeInterval? = nil) throws -> T {
         let envelope: Envelope<T>?
         if status < 400 {
             do {
@@ -87,7 +95,8 @@ struct APIClient: Sendable {
         }
         if status >= 400 || envelope?.success == false {
             throw TinkerError.api(
-                code: envelope?.error?.code, message: envelope?.error?.message ?? "Unknown error", status: status)
+                code: envelope?.error?.code, message: envelope?.error?.message ?? "Unknown error", status: status,
+                requestID: envelope?.meta?.requestID, retryAfter: retryAfter)
         }
         guard let value = envelope?.data else {
             throw TinkerError.api(code: "INVALID_RESPONSE", message: "The Tinker response has no data", status: status)

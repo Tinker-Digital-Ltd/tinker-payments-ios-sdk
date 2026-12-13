@@ -9,7 +9,7 @@ Requires iOS 15+ (macOS 12+ builds too), Swift 5.9+.
 Swift Package Manager: add this repository in Xcode (File > Add Package Dependencies), or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/tinkerpayments/tinker-payments-ios-sdk.git", from: "0.1.0")
+.package(url: "https://github.com/Tinker-Digital-Ltd/tinker-payments-ios-sdk.git", from: "0.1.0")
 ```
 
 CocoaPods:
@@ -59,7 +59,7 @@ do {
 
 `TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`.
 
-The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished and StoreKit delivers it again on the next launch.
+The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter`.
 
 React to changes (renewals, approvals, restores):
 
@@ -71,15 +71,16 @@ for await info in Tinker.shared.customerInfoUpdates { updateUI(info) }
 
 ## Identifying customers
 
-Without any call the customer is anonymous, identified by an ID stored on the device. To tie purchases to your own users, get a customer token from your backend and call, after every app launch and right after `configure`:
+Without any call the customer is anonymous, identified by an ID stored on the device. To tie purchases to your own users, get a customer token from your backend and call:
 
 ```swift
-try await Tinker.shared.logIn(customerToken: token)   // merges the anonymous customer
+try await Tinker.shared.logIn(customerToken: token)   // merges the anonymous customer; token kept in the Keychain
+try await Tinker.shared.logIn { try await myBackend.fetchCustomerToken() }   // or a provider
 await Tinker.shared.logOut()                           // continues as a new anonymous customer
 try await Tinker.shared.setAttributes(["email": "a@b.c"])   // needs logIn
 ```
 
-The token is kept in memory only.
+The token is stored in the Keychain and restored at `configure`, until `logOut()`. With a provider, the SDK calls it again once and retries the request once when the backend answers 401; the provider itself is not persisted, so call `logIn` with it after each launch to keep refreshing.
 
 ## Restoring
 
@@ -96,7 +97,6 @@ let info = try await Tinker.shared.restorePurchases()
 ## Limits (0.1.0)
 
 - App Store only: no Tinker Pay payment methods, no paywall UI.
-- Customer tokens are not persisted: call `logIn` at every launch. Until then, transactions delivered at launch are sent as the anonymous customer and may be refused; StoreKit delivers them again next launch.
 - `setAttributes` needs a signed-in customer.
 - Subscription management, plan changes and promotional offers are not included.
 

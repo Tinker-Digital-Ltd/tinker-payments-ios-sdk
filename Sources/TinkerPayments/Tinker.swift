@@ -16,13 +16,14 @@ public final class Tinker: @unchecked Sendable {
         shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit()) {
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil) {
         guard publicKey.hasPrefix("pk_") else {
             Log(level: logLevel).error("The public key must start with pk_test_ or pk_live_")
             return
         }
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
+            tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
             log: Log(level: logLevel), publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
@@ -45,10 +46,17 @@ public final class Tinker: @unchecked Sendable {
     public var customerInfoUpdates: AsyncStream<CustomerInfo> { updates.stream() }
 
     /// Signs in a customer of your own backend. The customer token comes from your server; the anonymous
-    /// customer's purchases are merged into it. Call again after every app launch.
+    /// customer's purchases are merged into it. The token is kept in the Keychain until `logOut()`.
     @discardableResult
     public func logIn(customerToken: String) async throws -> CustomerInfo {
         try await current().logIn(customerToken: customerToken)
+    }
+
+    /// Signs in with a token that is fetched from your backend when needed. On a 401 the provider is called once
+    /// and the request is retried once. The provider is not persisted: call this again after every app launch.
+    @discardableResult
+    public func logIn(tokenProvider: @escaping @Sendable () async throws -> String) async throws -> CustomerInfo {
+        try await current().logIn(tokenProvider: tokenProvider)
     }
 
     /// Forgets the signed-in customer and continues as a new anonymous customer.

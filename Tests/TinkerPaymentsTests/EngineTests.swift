@@ -151,17 +151,134 @@ final class EngineTests: XCTestCase {
     }
 
     func testPurchaseNotFinishedWhenBackendRefuses() async throws {
-        transport.stub("POST client/purchases", status: 400, fixture: "error_invalid_transaction")
+        transport.stub("POST client/purchases", status: 409, fixture: "error_account_mismatch")
         let engine = makeEngine(transport, store)
         let package = try await loadPackage("monthly", engine: engine, transport: transport)
         store.outcome = .purchased(store.transaction())
         do {
             _ = try await engine.purchase(package)
             XCTFail("expected error")
-        } catch TinkerError.api(let code, _, _) {
-            XCTAssertEqual(code, "INVALID_STORE_TRANSACTION")
+        } catch TinkerError.api(let code, _, _, let requestID, _) {
+            XCTAssertEqual(code, "ACCOUNT_TOKEN_MISMATCH")
+            XCTAssertEqual(requestID, "req_456")
         }
         XCTAssertFalse(recorder.all.contains { $0.hasPrefix("finish") })
+    }
+
+    func testPermanentlyInvalidTransactionsAreFinished() async throws {
+        for (status, name) in [(400, "error_invalid_transaction"), (400, "error_bundle_mismatch")] {
+            let recorder = Recorder()
+            let transport = StubTransport(recorder: recorder)
+            let store = FakeStore(recorder: recorder)
+            transport.stub("GET client/customer", fixture: "customer")
+            transport.stub("POST client/purchases", status: status, fixture: name)
+            let engine = makeEngine(transport, store)
+            let package = try await loadPackage("monthly", engine: engine, transport: transport)
+            store.outcome = .purchased(store.transaction(jws: name))
+            do { _ = try await engine.purchase(package); XCTFail("expected error") } catch TinkerError.api {}
+            XCTAssertTrue(recorder.all.contains("finish \(name)"), name)
+        }
+    }
+
+    func testRetryableAndOtherCustomerRefusalsStayUnfinished() async throws {
+        for (status, name) in [(502, "error_store_unavailable"), (409, "error_account_mismatch")] {
+            transport.stub("POST client/purchases", status: status, fixture: name)
+            let engine = makeEngine(transport, store)
+            await engine.start()
+            store.emit(store.transaction(jws: name))
+            await eventually { transport.requests(to: "POST client/purchases").count >= 1 }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            await engine.stop()
+        }
+        XCTAssertFalse(recorder.all.contains { $0.hasPrefix("finish") })
+    }
+
+    func testListenerFinishesPermanentlyInvalidTransaction() async throws {
+        transport.stub("POST client/purchases", status: 400, fixture: "error_invalid_transaction")
+        let engine = makeEngine(transport, store)
+        await engine.start()
+        store.emit(store.transaction(jws: "never-valid"))
+        await eventually { recorder.all.contains("finish never-valid") }
+        await engine.stop()
+    }
+
+    func testTokenSurvivesRelaunchAndLogOutClearsIt() async throws {
+        let tokens = InMemoryTokenStore()
+        let defaults = makeDefaults()
+        _ = try await makeEngine(transport, store, defaults: defaults, tokens: tokens).logIn(customerToken: "tok")
+        XCTAssertEqual(tokens.load(), "tok")
+
+        let relaunched = makeEngine(transport, store, defaults: defaults, tokens: tokens)
+        _ = try await relaunched.customerInfo()
+        let request = transport.requests(to: "GET client/customer")[0]
+        XCTAssertEqual(header(request, "Authorization"), "Bearer tok")
+        XCTAssertNil(header(request, "X-Anonymous-Id"))
+
+        await relaunched.logOut()
+        XCTAssertNil(tokens.load())
+        _ = try await relaunched.customerInfo()
+        XCTAssertNil(header(transport.requests(to: "GET client/customer")[1], "Authorization"))
+    }
+
+    func testListenerAtLaunchUsesRestoredToken() async throws {
+        let engine = makeEngine(transport, store, tokens: InMemoryTokenStore("tok"))
+        await engine.start()
+        store.emit(store.transaction(jws: "launch"))
+        await eventually { recorder.all.contains("finish launch") }
+        XCTAssertEqual(header(transport.requests(to: "POST client/purchases")[0], "Authorization"), "Bearer tok")
+        await engine.stop()
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int { lock.withLock { value += 1; return value } }
+        var count: Int { lock.withLock { value } }
+    }
+
+    func testTokenProviderIsCalledOnceAndRequestRetriedOnce() async throws {
+        let counter = Counter()
+        let engine = makeEngine(transport, store)
+        _ = try await engine.logIn(tokenProvider: { "tok\(counter.next())" })
+        transport.stubSequence("GET client/customer", [.json(401, fixture("error_unauthorized"))])
+        _ = try await engine.customerInfo()
+        let requests = transport.requests(to: "GET client/customer")
+        XCTAssertEqual(requests.map { header($0, "Authorization") }, ["Bearer tok1", "Bearer tok2"])
+        XCTAssertEqual(counter.count, 2)
+    }
+
+    func testSecondUnauthorizedIsNotRetried() async throws {
+        let counter = Counter()
+        let engine = makeEngine(transport, store)
+        _ = try await engine.logIn(tokenProvider: { "tok\(counter.next())" })
+        transport.stub("GET client/customer", status: 401, fixture: "error_unauthorized")
+        do { _ = try await engine.customerInfo(); XCTFail("expected error") } catch TinkerError.api(_, _, let status, _, _) {
+            XCTAssertEqual(status, 401)
+        }
+        XCTAssertEqual(transport.requests(to: "GET client/customer").count, 2)
+        XCTAssertEqual(counter.count, 2)
+    }
+
+    func testFixedTokenIsNotRefreshed() async throws {
+        let engine = makeEngine(transport, store)
+        _ = try await engine.logIn(customerToken: "tok")
+        transport.stub("GET client/customer", status: 401, fixture: "error_unauthorized")
+        do { _ = try await engine.customerInfo(); XCTFail("expected error") } catch TinkerError.api {}
+        XCTAssertEqual(transport.requests(to: "GET client/customer").count, 1)
+    }
+
+    func testAnonymousUnauthorizedIsNotRetried() async throws {
+        transport.stub("GET client/customer", status: 401, fixture: "error_unauthorized")
+        do { _ = try await makeEngine(transport, store).customerInfo(); XCTFail("expected error") } catch TinkerError.api {}
+        XCTAssertEqual(transport.requests(to: "GET client/customer").count, 1)
+    }
+
+    func testLogInProviderRetriesLoginOnce() async throws {
+        let counter = Counter()
+        transport.stubSequence("POST client/login", [.json(401, fixture("error_unauthorized"))])
+        let engine = makeEngine(transport, store)
+        _ = try await engine.logIn(tokenProvider: { "tok\(counter.next())" })
+        XCTAssertEqual(transport.requests(to: "POST client/login").map { header($0, "Authorization") }, ["Bearer tok1", "Bearer tok2"])
     }
 
     func testPurchaseCancelledAndPendingSendNothing() async throws {
@@ -228,7 +345,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testListenerLeavesFailedAndUnverifiedUnfinished() async throws {
-        transport.stub("POST client/purchases", status: 409, fixture: "error_invalid_transaction")
+        transport.stub("POST client/purchases", status: 409, fixture: "error_account_mismatch")
         let engine = makeEngine(transport, store)
         await engine.start()
         store.emit(store.transaction(verified: false, jws: "unverified"))

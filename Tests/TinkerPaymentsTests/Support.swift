@@ -29,13 +29,14 @@ func eventually(timeout: TimeInterval = 2, _ condition: () -> Bool, file: Static
 }
 
 enum StubResponse {
-    case json(Int, Data)
+    case json(Int, Data, [String: String] = [:])
     case failure(Error)
 }
 
 final class StubTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var routes: [String: StubResponse] = [:]
+    private var queues: [String: [StubResponse]] = [:]
     private(set) var requests: [URLRequest] = []
     let recorder: Recorder
 
@@ -43,6 +44,10 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
 
     func stub(_ route: String, _ response: StubResponse) {
         lock.lock(); routes[route] = response; lock.unlock()
+    }
+
+    func stubSequence(_ route: String, _ responses: [StubResponse]) {
+        lock.withLock { queues[route] = responses }
     }
 
     func stub(_ route: String, status: Int = 200, fixture name: String) {
@@ -66,12 +71,17 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         let route = Self.route(request)
         let response: StubResponse? = lock.withLock {
             requests.append(request)
+            if var queue = queues[route], !queue.isEmpty {
+                let next = queue.removeFirst()
+                queues[route] = queue
+                return next
+            }
             return routes[route]
         }
         recorder.add("http \(route)")
         switch response {
-        case .json(let status, let data)?:
-            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        case .json(let status, let data, let headers)?:
+            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
         case .failure(let error)?:
             throw error
         case nil:
@@ -112,6 +122,15 @@ final class FakeStore: StoreKitClient, @unchecked Sendable {
     }
 }
 
+final class InMemoryTokenStore: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: String?
+
+    init(_ token: String? = nil) { self.token = token }
+    func load() -> String? { lock.withLock { token } }
+    func save(_ token: String?) { lock.withLock { self.token = token } }
+}
+
 func makeDefaults() -> UserDefaults {
     let name = "tinker-tests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!
@@ -120,11 +139,11 @@ func makeDefaults() -> UserDefaults {
 }
 
 func makeEngine(
-    _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(),
+    _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(),
     now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
 ) -> Engine {
     Engine(
-        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults,
+        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens,
         log: Log(level: .off), now: now, publish: publish)
 }
 

@@ -4,6 +4,7 @@ import XCTest
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
     nonisolated(unsafe) static var failure: Error?
+    nonisolated(unsafe) static var headers: [String: String] = [:]
     nonisolated(unsafe) static var lastRequest: URLRequest?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -29,7 +30,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let (status, data) = Self.handler!(request)
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: Self.headers)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -43,6 +44,7 @@ final class APIClientTests: XCTestCase {
         configuration.protocolClasses = [StubURLProtocol.self]
         session = URLSession(configuration: configuration)
         StubURLProtocol.failure = nil
+        StubURLProtocol.headers = [:]
         StubURLProtocol.handler = { _ in (200, fixture("customer")) }
     }
 
@@ -108,10 +110,24 @@ final class APIClientTests: XCTestCase {
         do {
             let _: CustomerInfo = try await client().request("POST", "client/purchases", body: [:], token: nil, anonymousID: "a")
             XCTFail("expected error")
-        } catch TinkerError.api(let code, let message, let status) {
+        } catch TinkerError.api(let code, let message, let status, _, _) {
             XCTAssertEqual(code, "INVALID_STORE_TRANSACTION")
             XCTAssertEqual(message, "The App Store does not accept this transaction")
             XCTAssertEqual(status, 400)
+        }
+    }
+
+    func testErrorCarriesRequestIDAndRetryAfter() async throws {
+        StubURLProtocol.handler = { _ in (429, fixture("error_invalid_transaction")) }
+        StubURLProtocol.headers = ["Retry-After": "30"]
+        do {
+            let _: CustomerInfo = try await client().request("GET", "client/customer", token: nil, anonymousID: "a")
+            XCTFail("expected error")
+        } catch let error as TinkerError {
+            guard case .api(_, _, _, let requestID, let retryAfter) = error else { return XCTFail("expected api error") }
+            XCTAssertEqual(requestID, "req_123")
+            XCTAssertEqual(retryAfter, 30)
+            XCTAssertTrue(error.localizedDescription.contains("request ID req_123"))
         }
     }
 
@@ -120,7 +136,7 @@ final class APIClientTests: XCTestCase {
         do {
             let _: CustomerInfo = try await client().request("GET", "client/customer", token: nil, anonymousID: "a")
             XCTFail("expected error")
-        } catch TinkerError.api(let code, let message, let status) {
+        } catch TinkerError.api(let code, let message, let status, _, _) {
             XCTAssertNil(code)
             XCTAssertEqual(message, "Unknown error")
             XCTAssertEqual(status, 502)
