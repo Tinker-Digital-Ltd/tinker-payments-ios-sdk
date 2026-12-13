@@ -1,0 +1,230 @@
+import Foundation
+import StoreKit
+
+actor Engine {
+    private static let anonymousIDKey = "com.tinkerpayments.anonymous_id"
+    private static let customerInfoKey = "com.tinkerpayments.customer_info."
+
+    private let api: APIClient
+    private let store: StoreKitClient
+    private let defaults: UserDefaults
+    private let log: Log
+    private let now: @Sendable () -> Date
+    private let publish: @Sendable (CustomerInfo) -> Void
+    private var anonymousID: String
+    private var token: String?
+    private var reportedProducts: Set<String> = []
+    private var listener: Task<Void, Never>?
+
+    init(
+        api: APIClient, store: StoreKitClient, defaults: UserDefaults, log: Log,
+        now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
+    ) {
+        self.api = api
+        self.store = store
+        self.defaults = defaults
+        self.log = log
+        self.now = now
+        self.publish = publish
+        anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
+        defaults.set(anonymousID, forKey: Self.anonymousIDKey)
+    }
+
+    private static func newAnonymousID() -> String { "$anonymous:" + UUID().uuidString.lowercased() }
+
+    func start() {
+        guard listener == nil else { return }
+        let updates = store.updates()
+        listener = Task { [weak self] in
+            for await transaction in updates { await self?.handleUpdate(transaction) }
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    func logIn(customerToken: String) async throws -> CustomerInfo {
+        let info: CustomerInfo = try await api.request(
+            "POST", "client/login", token: customerToken, anonymousID: anonymousID)
+        token = customerToken
+        return remember(info)
+    }
+
+    func logOut() {
+        defaults.removeObject(forKey: Self.customerInfoKey + anonymousID)
+        token = nil
+        anonymousID = Self.newAnonymousID()
+        defaults.set(anonymousID, forKey: Self.anonymousIDKey)
+    }
+
+    func customerInfo() async throws -> CustomerInfo {
+        do {
+            return remember(try await send("GET", "client/customer"))
+        } catch let error as TinkerError {
+            guard case .network = error, let cached = cachedCustomerInfo() else { throw error }
+            log.debug("Offline: returning the last known customer info")
+            return cached
+        }
+    }
+
+    func entitlement(_ identifier: String) async throws -> EntitlementStatus {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = identifier.addingPercentEncoding(withAllowedCharacters: allowed) ?? identifier
+        do {
+            return try await send("GET", "client/entitlements/\(encoded)")
+        } catch let error as TinkerError {
+            guard case .network = error, let cached = cachedCustomerInfo() else { throw error }
+            log.debug("Offline: answering from the last known customer info")
+            return cachedEntitlement(identifier, in: cached)
+        }
+    }
+
+    func setAttributes(_ attributes: [String: String?]) async throws -> CustomerInfo {
+        let values = attributes.mapValues { $0 as Any? ?? NSNull() }
+        return remember(try await send("POST", "client/attributes", body: ["attributes": values]))
+    }
+
+    func offerings() async throws -> CustomerOfferings {
+        var result: CustomerOfferings = try await send("GET", "client/offerings")
+        var ids: [String] = []
+        for case let id? in result.offerings.flatMap(\.packages).map(\.storeProductID) where !ids.contains(id) {
+            ids.append(id)
+        }
+        guard !ids.isEmpty else { return result }
+
+        let products: [Product]
+        do {
+            products = try await store.products(for: ids)
+        } catch {
+            log.error("The App Store could not be queried for products: \(error.localizedDescription)")
+            return attach([:], to: result)
+        }
+        let found = Dictionary(products.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        result = attach(found, to: result)
+        let missing = ids.filter { found[$0] == nil }
+        for package in result.offerings.flatMap(\.packages) where !package.isAvailable {
+            log.error(TinkerError.productUnavailable(productID: package.storeProductID, package: package.identifier).localizedDescription)
+        }
+        report(found: ids.filter { found[$0] != nil }, missing: missing)
+        return result
+    }
+
+    func purchase(_ package: Package) async throws -> PurchaseResult {
+        guard let productID = package.storeProductID else {
+            throw TinkerError.productUnavailable(productID: nil, package: package.identifier)
+        }
+        let info: CustomerInfo
+        if let cached = cachedCustomerInfo() { info = cached } else { info = try await customerInfo() }
+        let accountToken = info.appAccountToken
+        switch try await store.purchase(productID: productID, package: package.identifier, appAccountToken: accountToken) {
+        case .cancelled:
+            return .userCancelled
+        case .pending:
+            return .pending
+        case .purchased(let transaction):
+            guard transaction.isVerified else { throw TinkerError.unverifiedTransaction }
+            let info = try await post(transaction, offering: package.offeringIdentifier)
+            await transaction.finish()
+            return .success(info)
+        }
+    }
+
+    func restorePurchases() async throws -> CustomerInfo {
+        let signed = await store.currentEntitlements().filter(\.isVerified).map(\.jws)
+        guard !signed.isEmpty else { return try await customerInfo() }
+        var info: CustomerInfo?
+        for start in stride(from: 0, to: signed.count, by: 100) {
+            let chunk = Array(signed[start..<min(start + 100, signed.count)])
+            info = remember(try await send(
+                "POST", "client/purchases/restore", body: ["store": "APP_STORE", "signed_transactions": chunk]))
+        }
+        return info!
+    }
+
+    private func handleUpdate(_ transaction: StoreTransaction) async {
+        guard transaction.isVerified else {
+            log.error("Ignoring a transaction update StoreKit could not verify")
+            return
+        }
+        do {
+            _ = try await post(transaction, offering: nil)
+            await transaction.finish()
+        } catch {
+            log.error("Could not send a transaction to Tinker; StoreKit delivers it again on next launch: \(error.localizedDescription)")
+        }
+    }
+
+    private func post(_ transaction: StoreTransaction, offering: String?) async throws -> CustomerInfo {
+        var body: [String: Any] = ["store": "APP_STORE", "signed_transaction": transaction.jws]
+        if let offering, !offering.isEmpty { body["presented_offering_id"] = offering }
+        return remember(try await send("POST", "client/purchases", body: body))
+    }
+
+    private func send<T: Decodable & Sendable>(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> T {
+        try await api.request(method, path, body: body, token: token, anonymousID: token == nil ? anonymousID : nil)
+    }
+
+    private func attach(_ products: [String: Product], to offerings: CustomerOfferings) -> CustomerOfferings {
+        var offerings = offerings
+        offerings.offerings = offerings.offerings.map { offering in
+            var offering = offering
+            offering.packages = offering.packages.map { package in
+                var package = package
+                package.offeringIdentifier = offering.identifier
+                package.storeProduct = package.storeProductID.flatMap { products[$0] }
+                return package
+            }
+            return offering
+        }
+        return offerings
+    }
+
+    private func report(found: [String], missing: [String]) {
+        guard !(found.isEmpty && missing.isEmpty) else { return }
+        let key = found.sorted().joined(separator: ",") + "|" + missing.sorted().joined(separator: ",")
+        guard reportedProducts.insert(key).inserted else { return }
+        let body: [String: Any] = ["store": "APP_STORE", "found": Array(found.prefix(100)), "missing": Array(missing.prefix(100))]
+        Task {
+            do {
+                let _: Received = try await send("POST", "client/store_products", body: body)
+            } catch {
+                reportedProducts.remove(key)
+                log.debug("Could not report store products: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private struct Received: Decodable { let received: Bool }
+
+    private func remember(_ info: CustomerInfo) -> CustomerInfo {
+        let previous = cachedCustomerInfo()
+        if let data = try? Coding.encoder.encode(info) {
+            defaults.set(data, forKey: Self.customerInfoKey + anonymousID)
+        }
+        if previous != info { publish(info) }
+        return info
+    }
+
+    private func cachedCustomerInfo() -> CustomerInfo? {
+        defaults.data(forKey: Self.customerInfoKey + anonymousID).flatMap { try? Coding.decoder.decode(CustomerInfo.self, from: $0) }
+    }
+
+    private func cachedEntitlement(_ identifier: String, in info: CustomerInfo) -> EntitlementStatus {
+        guard let status = info.entitlements.all[identifier] else { return Self.inactive(identifier) }
+        let end = [status.expirationDate, status.gracePeriodExpirationDate].compactMap { $0 }.max()
+        let stillActive = status.isActive && end.map { $0 > now() } != false
+        return stillActive ? status : Self.inactive(identifier, from: status)
+    }
+
+    private static func inactive(_ identifier: String, from status: EntitlementStatus? = nil) -> EntitlementStatus {
+        EntitlementStatus(
+            identifier: identifier, isActive: false, willRenew: false, periodType: status?.periodType ?? "NORMAL",
+            store: status?.store, productIdentifier: status?.productIdentifier,
+            latestPurchaseDate: status?.latestPurchaseDate, originalPurchaseDate: status?.originalPurchaseDate,
+            expirationDate: status?.expirationDate, gracePeriodExpirationDate: status?.gracePeriodExpirationDate,
+            unsubscribeDetectedAt: status?.unsubscribeDetectedAt, billingIssueDetectedAt: status?.billingIssueDetectedAt,
+            isSandbox: status?.isSandbox ?? false)
+    }
+}

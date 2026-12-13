@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "data": {
+    "identifier": "pro_plus",
+    "is_active": true,
+    "will_renew": true,
+    "period_type": "NORMAL",
+    "store": "APP_STORE",
+    "product_identifier": "plan_monthly",
+    "latest_purchase_date": "2026-12-13T10:00:00Z",
+    "original_purchase_date": "2026-12-13T10:00:00Z",
+    "expiration_date": "2026-12-20T10:00:00Z",
+    "grace_period_expiration_date": null,
+    "unsubscribe_detected_at": null,
+    "billing_issue_detected_at": null,
+    "is_sandbox": true
+  }
+}

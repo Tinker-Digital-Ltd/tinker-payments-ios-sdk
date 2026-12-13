@@ -1,0 +1,127 @@
+import Foundation
+
+protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+extension URLSession: HTTPTransport {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await data(for: request)
+        return (data, response as! HTTPURLResponse)
+    }
+}
+
+enum SDKInfo {
+    static let version = "0.1.0"
+}
+
+struct APIClient: Sendable {
+    let publicKey: String
+    let baseURL: String
+    let transport: HTTPTransport
+
+    init(publicKey: String, baseURL: URL?, transport: HTTPTransport = URLSession.shared) {
+        self.publicKey = publicKey
+        self.baseURL = Self.resolveBaseURL(publicKey: publicKey, override: baseURL)
+        self.transport = transport
+    }
+
+    static func resolveBaseURL(publicKey: String, override: URL?) -> String {
+        var url = override?.absoluteString
+            ?? (publicKey.hasPrefix("pk_test_") ? "https://sandbox-api.tinkerpayments.com" : "https://api.tinkerpayments.com")
+        while url.hasSuffix("/") { url.removeLast() }
+        if !url.hasSuffix("/v1") { url += "/v1" }
+        return url + "/"
+    }
+
+    /// Sends `token` as a bearer token, or else `anonymousID`. Login sends both.
+    func request<T: Decodable & Sendable>(
+        _ method: String, _ path: String, body: [String: Any]? = nil, token: String?, anonymousID: String?
+    ) async throws -> T {
+        guard let url = URL(string: baseURL + path) else {
+            throw TinkerError.api(code: nil, message: "Invalid base URL \(baseURL)", status: 0)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(publicKey, forHTTPHeaderField: "X-Public-Key")
+        request.setValue("ios/\(SDKInfo.version)", forHTTPHeaderField: "X-Tinker-SDK")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let anonymousID { request.setValue(anonymousID, forHTTPHeaderField: "X-Anonymous-Id") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let data: Data, response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw TinkerError.network(underlying: error)
+        }
+        return try Self.decode(data, status: response.statusCode)
+    }
+
+    private struct Envelope<T: Decodable>: Decodable {
+        struct Failure: Decodable {
+            let code: String?
+            let message: String?
+        }
+        let success: Bool?
+        let data: T?
+        let error: Failure?
+    }
+
+    static func decode<T: Decodable>(_ data: Data, status: Int) throws -> T {
+        let envelope: Envelope<T>?
+        if status < 400 {
+            do {
+                envelope = try Coding.decoder.decode(Envelope<T>.self, from: data)
+            } catch {
+                throw TinkerError.api(code: "INVALID_RESPONSE", message: "Could not read the Tinker response: \(error)", status: status)
+            }
+        } else {
+            envelope = try? Coding.decoder.decode(Envelope<T>.self, from: data)
+        }
+        if status >= 400 || envelope?.success == false {
+            throw TinkerError.api(
+                code: envelope?.error?.code, message: envelope?.error?.message ?? "Unknown error", status: status)
+        }
+        guard let value = envelope?.data else {
+            throw TinkerError.api(code: "INVALID_RESPONSE", message: "The Tinker response has no data", status: status)
+        }
+        return value
+    }
+}
+
+enum Coding {
+    private static let plain = ISO8601DateFormatter()
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            guard let date = fractional.date(from: text) ?? plain.date(from: text) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid date \(text)"))
+            }
+            return date
+        }
+        return decoder
+    }
+
+    static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(fractional.string(from: date))
+        }
+        return encoder
+    }
+}

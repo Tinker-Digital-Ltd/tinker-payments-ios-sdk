@@ -1,0 +1,136 @@
+import Foundation
+import StoreKit
+import XCTest
+@testable import TinkerPayments
+
+func fixture(_ name: String) -> Data {
+    let url = Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures")!
+    return try! Data(contentsOf: url)
+}
+
+final class Recorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func add(_ item: String) {
+        lock.lock(); items.append(item); lock.unlock()
+    }
+
+    var all: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return items
+    }
+}
+
+func eventually(timeout: TimeInterval = 2, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() && Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+    XCTAssertTrue(condition(), "condition not met in time", file: file, line: line)
+}
+
+enum StubResponse {
+    case json(Int, Data)
+    case failure(Error)
+}
+
+final class StubTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var routes: [String: StubResponse] = [:]
+    private(set) var requests: [URLRequest] = []
+    let recorder: Recorder
+
+    init(recorder: Recorder = Recorder()) { self.recorder = recorder }
+
+    func stub(_ route: String, _ response: StubResponse) {
+        lock.lock(); routes[route] = response; lock.unlock()
+    }
+
+    func stub(_ route: String, status: Int = 200, fixture name: String) {
+        stub(route, .json(status, fixture(name)))
+    }
+
+    func requests(to route: String) -> [URLRequest] {
+        lock.lock(); defer { lock.unlock() }
+        return requests.filter { Self.route($0) == route }
+    }
+
+    func body(of request: URLRequest) -> [String: Any] {
+        try! JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+    }
+
+    static func route(_ request: URLRequest) -> String {
+        "\(request.httpMethod ?? "GET") \(request.url!.path.replacingOccurrences(of: "/v1/", with: ""))"
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let route = Self.route(request)
+        let response: StubResponse? = lock.withLock {
+            requests.append(request)
+            return routes[route]
+        }
+        recorder.add("http \(route)")
+        switch response {
+        case .json(let status, let data)?:
+            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        case .failure(let error)?:
+            throw error
+        case nil:
+            XCTFail("Unstubbed request \(route)")
+            throw URLError(.badServerResponse)
+        }
+    }
+}
+
+final class FakeStore: StoreKitClient, @unchecked Sendable {
+    private let lock = NSLock()
+    var outcome: StorePurchaseOutcome = .cancelled
+    var entitlements: [StoreTransaction] = []
+    var productList: [Product] = []
+    private(set) var purchased: [(productID: String, token: UUID)] = []
+    private var continuation: AsyncStream<StoreTransaction>.Continuation?
+    let recorder: Recorder
+
+    init(recorder: Recorder = Recorder()) { self.recorder = recorder }
+
+    func transaction(verified: Bool = true, jws: String = "jws-1") -> StoreTransaction {
+        StoreTransaction(jws: jws, isVerified: verified) { [recorder] in recorder.add("finish \(jws)") }
+    }
+
+    func emit(_ transaction: StoreTransaction) { continuation?.yield(transaction) }
+
+    func products(for ids: [String]) async throws -> [Product] { productList }
+
+    func purchase(productID: String, package: String, appAccountToken: UUID) async throws -> StorePurchaseOutcome {
+        lock.withLock { purchased.append((productID, appAccountToken)) }
+        return outcome
+    }
+
+    func currentEntitlements() async -> [StoreTransaction] { entitlements }
+
+    func updates() -> AsyncStream<StoreTransaction> {
+        AsyncStream { continuation = $0 }
+    }
+}
+
+func makeDefaults() -> UserDefaults {
+    let name = "tinker-tests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    return defaults
+}
+
+func makeEngine(
+    _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(),
+    now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
+) -> Engine {
+    Engine(
+        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults,
+        log: Log(level: .off), now: now, publish: publish)
+}
+
+func loadPackage(_ identifier: String, engine: Engine, transport: StubTransport) async throws -> Package {
+    transport.stub("GET client/offerings", fixture: "offerings")
+    transport.stub("POST client/store_products", fixture: "store_products")
+    let offerings = try await engine.offerings()
+    return offerings.offerings[0].packages.first { $0.identifier == identifier }!
+}

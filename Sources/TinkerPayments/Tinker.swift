@@ -1,0 +1,120 @@
+import Foundation
+
+/// Entry point of the SDK. Call `Tinker.configure(publicKey:)` once at app start, then use `Tinker.shared`.
+public final class Tinker: @unchecked Sendable {
+    public static let shared = Tinker()
+
+    private let lock = NSLock()
+    private var engine: Engine?
+    private let updates = Broadcaster<CustomerInfo>()
+
+    private init() {}
+
+    /// Starts the SDK with an anonymous customer and begins listening for App Store transactions.
+    /// `baseURL` overrides the API host, for example `http://localhost:8080` for a local backend.
+    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic) {
+        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel)
+    }
+
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit()) {
+        guard publicKey.hasPrefix("pk_") else {
+            Log(level: logLevel).error("The public key must start with pk_test_ or pk_live_")
+            return
+        }
+        let engine = Engine(
+            api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
+            log: Log(level: logLevel), publish: { [updates] in updates.send($0) })
+        lock.lock()
+        let previous = self.engine
+        self.engine = engine
+        lock.unlock()
+        Task {
+            await previous?.stop()
+            await engine.start()
+        }
+    }
+
+    private func current() throws -> Engine {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine else { throw TinkerError.notConfigured }
+        return engine
+    }
+
+    /// Emits customer info whenever it changes: after a purchase, a restore, a renewal or a refresh.
+    public var customerInfoUpdates: AsyncStream<CustomerInfo> { updates.stream() }
+
+    /// Signs in a customer of your own backend. The customer token comes from your server; the anonymous
+    /// customer's purchases are merged into it. Call again after every app launch.
+    @discardableResult
+    public func logIn(customerToken: String) async throws -> CustomerInfo {
+        try await current().logIn(customerToken: customerToken)
+    }
+
+    /// Forgets the signed-in customer and continues as a new anonymous customer.
+    public func logOut() async {
+        await (try? current())?.logOut()
+    }
+
+    /// Fetches the customer info; offline it returns the last known value.
+    public func customerInfo() async throws -> CustomerInfo {
+        try await current().customerInfo()
+    }
+
+    public func entitlement(_ identifier: String) async throws -> EntitlementStatus {
+        try await current().entitlement(identifier)
+    }
+
+    public func isEntitled(_ identifier: String) async throws -> Bool {
+        try await entitlement(identifier).isActive
+    }
+
+    /// Loads the offerings and the App Store products behind them. Packages whose product the App Store
+    /// did not return are included with `isAvailable == false`.
+    public func offerings() async throws -> CustomerOfferings {
+        try await current().offerings()
+    }
+
+    /// Sets customer attributes; `nil` deletes one. Needs a signed-in customer (`logIn`).
+    @discardableResult
+    public func setAttributes(_ attributes: [String: String?]) async throws -> CustomerInfo {
+        try await current().setAttributes(attributes)
+    }
+
+    /// Buys a package: shows the App Store sheet, sends the transaction to Tinker, then finishes it.
+    public func purchase(_ package: Package) async throws -> PurchaseResult {
+        try await current().purchase(package)
+    }
+
+    /// Sends the purchases the App Store lists for the user to Tinker.
+    @discardableResult
+    public func restorePurchases() async throws -> CustomerInfo {
+        try await current().restorePurchases()
+    }
+}
+
+final class Broadcaster<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [UUID: AsyncStream<Value>.Continuation] = [:]
+
+    func stream() -> AsyncStream<Value> {
+        AsyncStream { continuation in
+            let id = UUID()
+            lock.lock()
+            continuations[id] = continuation
+            lock.unlock()
+            continuation.onTermination = { [weak self] _ in
+                self?.lock.lock()
+                self?.continuations[id] = nil
+                self?.lock.unlock()
+            }
+        }
+    }
+
+    func send(_ value: Value) {
+        lock.lock()
+        let all = Array(continuations.values)
+        lock.unlock()
+        all.forEach { $0.yield(value) }
+    }
+}
