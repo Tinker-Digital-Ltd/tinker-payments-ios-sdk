@@ -3,10 +3,14 @@
   "data": {
     "id": "50a26ef2-07f1-474b-8d00-7a5eec861d83",
     "type": "subscription",
-    "status": "active",
+    "status": "success",
     "amount": 9.99,
     "currency": "USD",
     "method": "checkout",
+    "product_id": "96c3872f-573d-4864-8dd0-6c676d88c1d7",
+    "entitlement_ids": [
+      "pro_plus"
+    ],
     "next_action": {
       "type": "none"
     },

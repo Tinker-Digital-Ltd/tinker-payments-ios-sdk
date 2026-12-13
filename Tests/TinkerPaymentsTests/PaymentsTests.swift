@@ -26,8 +26,9 @@ final class PaymentsTests: XCTestCase {
 
     private func json(_ name: String, _ status: Int = 200) -> StubResponse { .json(status, fixture(name)) }
 
+    private let subscriptionID = "50a26ef2-07f1-474b-8d00-7a5eec861d83"
+
     private func grantAfterBefore() {
-        transport.stubSequence("GET client/customer", [json("customer")])
         transport.stub("GET client/customer", fixture: "customer_pro")
     }
 
@@ -141,21 +142,66 @@ final class PaymentsTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, 2)
     }
 
-    func testActiveSubscriptionIsFollowedThroughCustomerInfo() async throws {
+    func testSubscriptionSuccessPollsTheSubscriptionRoute() async throws {
         grantAfterBefore()
         transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_success")
         assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
-        XCTAssertTrue(transport.requests(to: "GET client/payments/50a26ef2-07f1-474b-8d00-7a5eec861d83").isEmpty)
+        XCTAssertTrue(transport.requests(to: "GET client/payments/\(subscriptionID)").isEmpty)
     }
 
-    func testPendingSubscriptionWaitsForTheEntitlement() async throws {
-        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription_pending")
-        transport.stubSequence("GET client/customer", [json("customer"), json("customer"), json("customer")])
-        transport.stub("GET client/customer", fixture: "customer_pro")
+    func testPendingSubscriptionRedirectsThenSucceeds() async throws {
+        grantAfterBefore()
+        transport.stub("POST client/payments", status: 201, fixture: "subscription_pending")
+        transport.stubSequence("GET client/subscriptions/\(subscriptionID)", [json("subscription_pending"), json("subscription_success")])
         assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
-        XCTAssertEqual(sheet.presented.map(\.absoluteString), ["https://checkout.example.test/session/3"])
+        XCTAssertEqual(sheet.presented.map(\.absoluteString), ["https://checkout.example.test/authorize/1"])
         XCTAssertEqual(sheet.dismissals, 1)
-        XCTAssertTrue(transport.requests(to: "GET client/payments/50a26ef2-07f1-474b-8d00-7a5eec861d83").isEmpty)
+    }
+
+    func testSubscriptionFailedAndExpired() async throws {
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        for status in ["failed", "expired"] {
+            transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_\(status)")
+            let result = try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init())
+            guard case .failed(let reported) = result else { return XCTFail("expected failed, got \(result)") }
+            XCTAssertEqual(reported, status)
+        }
+    }
+
+    func testPendingSubscriptionTimesOutWithTheSubscriptionID() async throws {
+        transport.stub("POST client/payments", status: 201, fixture: "subscription_pending")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_pending")
+        let result = try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init())
+        guard case .pending(let id) = result else { return XCTFail("expected pending, got \(result)") }
+        XCTAssertEqual(id, subscriptionID)
+        XCTAssertEqual(clock.sleeps.reduce(0, +), 600, accuracy: 0.001)
+        XCTAssertEqual(sheet.dismissals, 1)
+    }
+
+    func testRepurchaseOfAnOwnedProductReturnsWithoutWaiting() async throws {
+        grantAfterBefore()
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_success")
+        assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
+        XCTAssertTrue(clock.sleeps.isEmpty)
+    }
+
+    func testRefreshWaitsUntilTheEntitlementIsActive() async throws {
+        transport.stubSequence("GET client/customer", [json("customer"), json("customer")])
+        transport.stub("GET client/customer", fixture: "customer_pro")
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_success")
+        assertSuccess(try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init()))
+        XCTAssertEqual(clock.sleeps, [1, 1])
+    }
+
+    func testRefreshIsBounded() async throws {
+        transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", fixture: "subscription_success")
+        let result = try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init())
+        guard case .success = result else { return XCTFail("expected success, got \(result)") }
+        XCTAssertEqual(clock.sleeps.count, 4)
     }
 
     func testAnonymousCustomerNeedsLogIn() async throws {
@@ -192,12 +238,12 @@ final class PaymentsTests: XCTestCase {
         XCTAssertEqual(methods.first?.completes, "await_customer")
     }
 
-    func testCancelSubscriptionRefreshesCustomerInfo() async throws {
+    func testCancelSubscriptionUsesTheResponseBody() async throws {
         transport.stub("POST client/subscriptions/50a26ef2/cancel", fixture: "cancel_ok")
-        transport.stub("GET client/customer", fixture: "customer_pro")
         let info = try await engine().cancelSubscription(id: "50a26ef2")
-        XCTAssertEqual(info.externalCustomerId, "user_42")
-        XCTAssertEqual(transport.requests(to: "POST client/subscriptions/50a26ef2/cancel").count, 1)
+        XCTAssertEqual(info.externalCustomerId, "user_1")
+        XCTAssertEqual(info.entitlements.active["pro"]?.willRenew, false)
+        XCTAssertTrue(transport.requests(to: "GET client/customer").isEmpty)
     }
 
     func testCancelStoreBilledSubscription() async throws {

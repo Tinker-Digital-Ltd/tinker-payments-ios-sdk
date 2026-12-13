@@ -35,7 +35,7 @@ public struct PaymentDetails: Sendable {
 public enum PaymentResult: Sendable {
     /// Paid; the customer info is refreshed.
     case success(CustomerInfo)
-    /// Still waiting when the SDK stopped watching. Check `customerInfo()` later.
+    /// Still waiting when the SDK stopped watching. Check `customerInfo()` later. For a subscription the ID is the subscription's ID.
     case pending(paymentID: String)
     /// The customer closed the payment page before it finished.
     case cancelled
@@ -73,16 +73,17 @@ private struct ClientPayment: Decodable, Sendable {
     let id: String
     let type: String
     let status: String
+    let entitlementIDs: [String]
     let nextAction: NextAction?
 
     enum CodingKeys: String, CodingKey {
         case id, type, status
+        case entitlementIDs = "entitlement_ids"
         case nextAction = "next_action"
     }
 }
 
 private struct PaymentMethods: Decodable, Sendable { let methods: [PaymentMethod] }
-private struct Message: Decodable, Sendable { let message: String? }
 
 extension Engine {
     private static let pollInterval: TimeInterval = 2.5
@@ -110,8 +111,7 @@ extension Engine {
 
     func cancelSubscription(id: String) async throws -> CustomerInfo {
         try requireLogin()
-        let _: Message = try await send("POST", "client/subscriptions/\(Self.pathComponent(id))/cancel")
-        return try await customerInfo()
+        return remember(try await send("POST", "client/subscriptions/\(Self.pathComponent(id))/cancel"))
     }
 
     func pay(body: [String: Any], method: PaymentMethod, details: PaymentDetails) async throws -> PaymentResult {
@@ -122,9 +122,7 @@ extension Engine {
         for (key, value) in [("phone", details.phone), ("email", details.email), ("name", details.name), ("country", details.country)] {
             if let value { body[key] = value }
         }
-        let before = fingerprint(try? await customerInfo())
-        let payment = try await start(body)
-        return try await follow(payment, before: before)
+        return try await follow(try await start(body))
     }
 
     private func start(_ body: [String: Any]) async throws -> ClientPayment {
@@ -143,18 +141,9 @@ extension Engine {
         fatalError()
     }
 
-    private func follow(_ payment: ClientPayment, before: Set<String>) async throws -> PaymentResult {
-        let isSubscription = payment.type == "subscription"
-        if isSubscription {
-            switch payment.status {
-            case "active": return .success(try await refresh(after: before))
-            case "pending": break
-            default: return .failed(status: payment.status)
-            }
-        }
-        let check: () async throws -> PaymentResult? = isSubscription
-            ? { try await self.checkSubscription(before: before) }
-            : { try await self.checkPayment(payment.id, before: before) }
+    private func follow(_ payment: ClientPayment) async throws -> PaymentResult {
+        let route = payment.type == "subscription" ? "subscriptions" : "payments"
+        let check: () async throws -> PaymentResult? = { try await self.checkStatus("client/\(route)/\(Self.pathComponent(payment.id))") }
 
         switch payment.nextAction?.type {
         case "redirect":
@@ -197,30 +186,20 @@ extension Engine {
         }
     }
 
-    private func checkPayment(_ id: String, before: Set<String>) async throws -> PaymentResult? {
-        let payment: ClientPayment = try await send("GET", "client/payments/\(Self.pathComponent(id))")
-        if Self.paid.contains(payment.status) { return .success(try await refresh(after: before)) }
+    private func checkStatus(_ path: String) async throws -> PaymentResult? {
+        let payment: ClientPayment = try await send("GET", path)
+        if Self.paid.contains(payment.status) { return .success(try await refresh(until: payment.entitlementIDs)) }
         if Self.unpaid.contains(payment.status) { return .failed(status: payment.status) }
         return nil
     }
 
-    private func checkSubscription(before: Set<String>) async throws -> PaymentResult? {
-        let info = try await customerInfo()
-        return fingerprint(info) == before ? nil : .success(info)
-    }
-
-    private func refresh(after before: Set<String>) async throws -> CustomerInfo {
+    private func refresh(until entitlementIDs: [String]) async throws -> CustomerInfo {
         var info = try await customerInfo()
-        for _ in 0..<4 where fingerprint(info) == before {
+        for _ in 0..<4 where !entitlementIDs.allSatisfy({ info.entitlements.active[$0] != nil }) {
             try await clock.sleep(1)
             info = try await customerInfo()
         }
         return info
-    }
-
-    private func fingerprint(_ info: CustomerInfo?) -> Set<String> {
-        guard let info else { return [] }
-        return Set(info.entitlements.active.keys).union(info.activeSubscriptions).union(info.nonSubscriptionTransactions.map(\.id))
     }
 
     static func pathComponent(_ value: String) -> String {

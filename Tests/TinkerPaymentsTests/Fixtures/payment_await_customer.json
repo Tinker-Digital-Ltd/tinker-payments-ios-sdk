@@ -7,6 +7,8 @@
     "amount": 500,
     "currency": "KES",
     "method": "mobile_money",
+    "product_id": "fb824766-f270-4b2e-9a10-f6ad965f5cc6",
+    "entitlement_ids": [],
     "next_action": {
       "type": "await_customer"
     },

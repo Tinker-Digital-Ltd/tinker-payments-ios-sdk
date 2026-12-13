@@ -7,6 +7,10 @@
     "amount": 25,
     "currency": "USD",
     "method": "checkout",
+    "product_id": "96c3872f-573d-4864-8dd0-6c676d88c1d7",
+    "entitlement_ids": [
+      "pro_plus"
+    ],
     "next_action": {
       "type": "redirect",
       "url": "https://checkout.example.test/session/2"
