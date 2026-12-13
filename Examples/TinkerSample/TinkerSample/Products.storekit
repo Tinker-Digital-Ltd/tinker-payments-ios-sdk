@@ -1,0 +1,53 @@
+{
+  "identifier" : "4F3C7A10",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {},
+  "subscriptionGroups" : [
+    {
+      "id" : "21100001",
+      "localizations" : [],
+      "name" : "Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "4.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6740100001",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "Pro, billed monthly", "displayName" : "Pro monthly", "locale" : "en_US" }
+          ],
+          "productID" : "com.acme.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Pro monthly",
+          "subscriptionGroupID" : "21100001",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "39.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6740100002",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "description" : "Pro, billed yearly", "displayName" : "Pro annual", "locale" : "en_US" }
+          ],
+          "productID" : "com.acme.pro.annual",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Pro annual",
+          "subscriptionGroupID" : "21100001",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}
