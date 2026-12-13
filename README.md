@@ -9,13 +9,13 @@ Requires iOS 15+ (macOS 12+ builds too), Swift 5.9+.
 Swift Package Manager: add this repository in Xcode (File > Add Package Dependencies), or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Tinker-Digital-Ltd/tinker-payments-ios-sdk.git", from: "0.1.0")
+.package(url: "https://github.com/Tinker-Digital-Ltd/tinker-payments-ios-sdk.git", from: "0.2.0")
 ```
 
 CocoaPods:
 
 ```ruby
-pod 'TinkerPayments', '~> 0.1'
+pod 'TinkerPayments', '~> 0.2'
 ```
 
 Add the In-App Purchase capability to your app target.
@@ -88,15 +88,34 @@ The token is stored in the Keychain and restored at `configure`, until `logOut()
 let info = try await Tinker.shared.restorePurchases()
 ```
 
+## Tinker Pay (cards, mobile money, bank)
+
+For payments through Tinker's own gateways. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`.
+
+```swift
+let methods = try await Tinker.shared.paymentMethods(currency: "KES", country: "KE")   // wallets are left out
+let result = try await Tinker.shared.pay(package, method: methods[0], details: .init(phone: "254712345678"))
+switch result {
+case .success(let info): unlock(info)
+case .pending(let paymentID): break   // still waiting; check customerInfo() later
+case .cancelled: break                // the customer closed the payment page
+case .failed(let status): show(status)
+}
+```
+
+`method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions: `pay` returns once the entitlement appears; cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
+
+**`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you. Wallet methods (Apple Pay, Google Pay) are not supported yet.
+
 ## Testing
 
 - Unit tests: `swift test` (no network, no App Store).
 - Sample app: `Examples/TinkerSample`. Enter a public key (and a base URL for a local backend), then run it in Xcode on a simulator. It includes `Products.storekit` with two subscriptions (`com.acme.pro.monthly`, `com.acme.pro.annual`) so the purchase sheet works; map those IDs to your Tinker products or change them. If the sheet shows no products, select the file under Product > Scheme > Edit Scheme > Run > Options > StoreKit Configuration.
 - **Purchases made with a local StoreKit configuration file are signed by Xcode, not Apple. The backend refuses them with `INVALID_STORE_TRANSACTION`.** For a real purchase use a sandbox Apple account on a device, with products created in App Store Connect.
 
-## Limits (0.1.0)
+## Limits (0.2.0)
 
-- App Store only: no Tinker Pay payment methods, no paywall UI.
+- No wallet payment methods (Apple Pay, Google Pay), no paywall UI.
 - `setAttributes` needs a signed-in customer.
 - Subscription management, plan changes and promotional offers are not included.
 

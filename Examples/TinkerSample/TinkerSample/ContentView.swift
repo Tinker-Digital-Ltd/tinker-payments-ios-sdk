@@ -9,6 +9,10 @@ final class Model: ObservableObject {
     @Published var offerings: CustomerOfferings?
     @Published var info: CustomerInfo?
     @Published var message = ""
+    @Published var customerToken = ""
+    @Published var email = ""
+    @Published var phone = ""
+    @Published var methods: [PaymentMethod] = []
     private var updates: Task<Void, Never>?
 
     func configure() async {
@@ -28,6 +32,28 @@ final class Model: ObservableObject {
             case .success(let info): self.info = info; self.message = "Purchased"
             case .userCancelled: self.message = "Cancelled"
             case .pending: self.message = "Pending approval"
+            }
+        }
+    }
+
+    func loadMethods() async {
+        await run {
+            try await Tinker.shared.logIn(customerToken: self.customerToken)
+            let currency = self.offerings?.current?.packages.first?.product.currency
+            self.methods = try await Tinker.shared.paymentMethods(currency: currency)
+            self.message = "\(self.methods.count) methods"
+        }
+    }
+
+    func pay(_ method: PaymentMethod) async {
+        guard let package = offerings?.current?.packages.first else { return }
+        await run {
+            let details = PaymentDetails(phone: self.phone, email: self.email)
+            switch try await Tinker.shared.pay(package, method: method, details: details) {
+            case .success(let info): self.info = info; self.message = "Paid"
+            case .pending(let id): self.message = "Still pending: \(id)"
+            case .cancelled: self.message = "Payment page closed"
+            case .failed(let status): self.message = "Payment \(status)"
             }
         }
     }
@@ -79,6 +105,18 @@ struct ContentView: View {
                         }
                     }
                     Section { Button("Restore purchases") { Task { await model.restore() } } }
+                }
+                if model.offerings?.current != nil {
+                    Section("Pay with Tinker Pay (pays for the first package)") {
+                        TextField("Customer token", text: $model.customerToken)
+                        TextField("Email", text: $model.email)
+                        TextField("Phone", text: $model.phone)
+                        Button("Sign in and load methods") { Task { await model.loadMethods() } }
+                            .disabled(model.customerToken.isEmpty)
+                        ForEach(model.methods, id: \.method) { method in
+                            Button("Pay with \(method.name)") { Task { await model.pay(method) } }
+                        }
+                    }
                 }
                 if let info = model.info {
                     Section("Active entitlements") {
