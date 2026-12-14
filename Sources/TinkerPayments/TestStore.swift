@@ -5,7 +5,7 @@ enum TestStoreChoice: Sendable {
 }
 
 protocol TestStorePrompt: Sendable {
-    func ask(_ package: Package) async -> TestStoreChoice
+    func ask(_ package: Package) async throws -> TestStoreChoice
 }
 
 struct TestStoreFailure: LocalizedError {
@@ -31,10 +31,10 @@ func awaitOnce<T: Sendable>(_ body: (@escaping @Sendable (T) -> Void) -> Void) a
 import UIKit
 
 struct LiveTestStorePrompt: TestStorePrompt {
-    func ask(_ package: Package) async -> TestStoreChoice {
-        await awaitOnce { resume in
+    func ask(_ package: Package) async throws -> TestStoreChoice {
+        guard let top = await MainActor.run(body: { topViewController() }) else { throw TinkerError.noWindow }
+        return await awaitOnce { resume in
             Task { @MainActor in
-                guard let top = topViewController() else { return resume(.cancel) }
                 let alert = UIAlertController(title: "Test purchase", message: package.testStoreMessage, preferredStyle: .alert)
                 for (title, choice, style) in [("Purchase", TestStoreChoice.purchase, UIAlertAction.Style.default), ("Fail", .fail, .destructive), ("Cancel", .cancel, .cancel)] {
                     alert.addAction(UIAlertAction(title: title, style: style) { _ in resume(choice) })
@@ -50,7 +50,7 @@ struct LiveTestStorePrompt: TestStorePrompt {
 import AppKit
 
 struct LiveTestStorePrompt: TestStorePrompt {
-    func ask(_ package: Package) async -> TestStoreChoice {
+    func ask(_ package: Package) async throws -> TestStoreChoice {
         await MainActor.run {
             let alert = NSAlert()
             alert.messageText = "Test purchase"

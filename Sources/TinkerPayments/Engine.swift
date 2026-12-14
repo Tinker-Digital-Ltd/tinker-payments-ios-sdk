@@ -284,7 +284,7 @@ actor Engine {
 
     private func purchaseWithTestStore(_ package: Package) async throws -> PurchaseResult {
         log.debug("No App Store product for package \(package.identifier): using the Tinker test store")
-        switch await testStore.ask(package) {
+        switch try await testStore.ask(package) {
         case .cancel:
             return .userCancelled
         case .fail:

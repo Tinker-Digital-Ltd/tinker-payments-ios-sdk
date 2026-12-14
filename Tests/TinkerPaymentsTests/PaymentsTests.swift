@@ -163,6 +163,81 @@ final class PaymentsTests: XCTestCase {
         XCTAssertEqual(sheet.dismissals, 1)
     }
 
+    private func status(_ name: String, from fixtureName: String = "payment_pending") -> StubResponse {
+        .json(200, Data(String(decoding: fixture(fixtureName), as: UTF8.self).replacingOccurrences(of: "\"pending\"", with: "\"\(name)\"").utf8))
+    }
+
+    func testAuthorisedKeepsWaitingUntilSuccess() async throws {
+        grantAfterBefore()
+        transport.stubSequence("GET client/payments/\(paymentID)", [status("authorised"), status("authorised"), json("payment_success")])
+        assertSuccess(try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+        XCTAssertEqual(transport.requests(to: "GET client/payments/\(paymentID)").count, 3)
+    }
+
+    func testAuthorisedAndUnknownStatusesTimeOutAsPending() async throws {
+        let id = "0a0dac4d-4fdb-4bdb-8d44-bcd95cfb61e0"
+        transport.stub("POST client/payments", status: 201, fixture: "payment_await_customer")
+        for name in ["authorised", "on_hold"] {
+            transport.stub("GET client/payments/\(id)", status(name))
+            let result = try await engine().pay(body: ["product_id": "p1"], method: mobile, details: .init())
+            guard case .pending(let pendingID) = result else { return XCTFail("\(name): expected pending, got \(result)") }
+            XCTAssertEqual(pendingID, id)
+        }
+    }
+
+    func testCapturedAndPartiallyRefundedArePaidAndTheOtherFinalStatusesFail() async throws {
+        grantAfterBefore()
+        for name in ["captured", "partially_refunded"] {
+            transport.stub("GET client/payments/\(paymentID)", status(name))
+            assertSuccess(try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+        }
+        for name in ["refunded", "reversed", "blocked", "expired", "cancelled"] {
+            transport.stub("GET client/payments/\(paymentID)", status(name))
+            let result = try await engine().pay(body: ["product_id": "p1"], method: checkout, details: .init())
+            guard case .failed(let reported) = result else { return XCTFail("\(name): expected failed, got \(result)") }
+            XCTAssertEqual(reported, name)
+        }
+    }
+
+    func testAnUnexpectedSubscriptionStatusKeepsWaiting() async throws {
+        transport.stub("POST client/payments", status: 201, fixture: "subscription_pending")
+        transport.stub("GET client/subscriptions/\(subscriptionID)", status("paused", from: "subscription_pending"))
+        let result = try await engine().pay(body: ["product_id": "plan"], method: checkout, details: .init())
+        guard case .pending(let id) = result else { return XCTFail("expected pending, got \(result)") }
+        XCTAssertEqual(id, subscriptionID)
+    }
+
+    private func assertNoWindow(_ body: () async throws -> Void, file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await body()
+            XCTFail("expected PRESENTATION_UNAVAILABLE", file: file, line: line)
+        } catch {
+            XCTAssertEqual((error as? TinkerError)?.apiCode, "PRESENTATION_UNAVAILABLE", file: file, line: line)
+            XCTAssertTrue(error.localizedDescription.contains("No window is available"), file: file, line: line)
+        }
+    }
+
+    func testNoWindowFailsThePaymentPageAndThePaywallAndLeavesNothingStuck() async throws {
+        sheet.error = TinkerError.noWindow
+        let engine = engine()
+        await assertNoWindow { _ = try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init()) }
+        await assertNoWindow { _ = try await engine.presentPaywall(offering: nil) }
+        sheet.error = nil
+        grantAfterBefore()
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        assertSuccess(try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init()))
+    }
+
+    func testNoWindowFailsTheTestStorePurchase() async throws {
+        transport.stub("GET client/customer", fixture: "customer_pro")
+        let prompt = FakeTestStore()
+        prompt.error = TinkerError.noWindow
+        let engine = makeEngine(transport, store, publicKey: "pk_test_abc", testStore: prompt)
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        await assertNoWindow { _ = try await engine.purchase(package) }
+        XCTAssertTrue(transport.requests(to: "POST client/purchases").isEmpty)
+    }
+
     func testSubscriptionFailedAndExpired() async throws {
         transport.stub("POST client/payments", status: 201, fixture: "payment_subscription")
         for status in ["failed", "expired"] {

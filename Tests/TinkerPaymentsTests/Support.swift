@@ -148,8 +148,10 @@ final class FakeSheet: PaymentSheet, @unchecked Sendable {
     private var onClose: (@Sendable () -> Void)?
     private(set) var presented: [URL] = []
     private(set) var dismissals = 0
+    var error: Error?
 
-    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) {
+    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) throws {
+        if let error { throw error }
         lock.withLock { presented.append(url); self.onClose = onClose }
     }
 
@@ -192,10 +194,12 @@ final class FakeClock: PaymentClock, @unchecked Sendable {
 final class FakeTestStore: TestStorePrompt, @unchecked Sendable {
     private let lock = NSLock()
     var choice: TestStoreChoice = .cancel
+    var error: Error?
     private(set) var asked: [Package] = []
 
-    func ask(_ package: Package) async -> TestStoreChoice {
-        lock.withLock { asked.append(package); return choice }
+    func ask(_ package: Package) async throws -> TestStoreChoice {
+        if let error { throw error }
+        return lock.withLock { asked.append(package); return choice }
     }
 }
 

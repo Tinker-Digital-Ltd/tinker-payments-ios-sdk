@@ -126,10 +126,8 @@ extension Engine {
     private static let pollInterval: TimeInterval = 2.5
     private static let awaitCustomerTimeout: TimeInterval = 120
     private static let redirectTimeout: TimeInterval = 600
-    private static let paid: Set<String> = ["success", "captured", "authorised"]
-    private static let unpaid: Set<String> = [
-        "failed", "expired", "cancelled", "blocked", "refunded", "partially_refunded", "reversed"
-    ]
+    private static let paid: Set<String> = ["success", "captured", "partially_refunded"]
+    private static let unpaid: Set<String> = ["failed", "expired", "cancelled", "blocked", "refunded", "reversed"]
 
     private func requireLogin() throws {
         guard token != nil else { throw TinkerError.loginRequired }

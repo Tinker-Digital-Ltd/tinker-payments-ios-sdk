@@ -51,7 +51,7 @@ With a `pk_test_` key, a package the App Store has no product for is bought in T
 
 ### One sheet at a time
 
-Payment pages, the paywall and the Apple Pay sheet share one slot. Starting another while one is showing throws `TinkerError.api` with code `PRESENTATION_IN_PROGRESS`; wait for the first call to return. A sheet closed by the customer, by swiping it away or by the system ends its call.
+Payment pages, the paywall and the Apple Pay sheet share one slot. Starting another while one is showing throws `TinkerError.api` with code `PRESENTATION_IN_PROGRESS`; wait for the first call to return. A sheet closed by the customer, by swiping it away or by the system ends its call. With no window to present from (no key window), the call throws `TinkerError.api` with code `PRESENTATION_UNAVAILABLE`; this includes the test-store purchase dialog.
 
 ## Handling results and errors
 
@@ -113,7 +113,7 @@ case .failed(let status): show(status)
 }
 ```
 
-Starting a payment retries a 5xx, 408, 429, 202 or network error up to 5 times with the same idempotency key, waiting for `Retry-After` (1 to 30 s); the key is kept until the start succeeds or is refused, so a later `pay` for the same attempt reuses it, and `logIn` or `logOut` drops it. `method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
+Starting a payment retries a 5xx, 408, 429, 202 or network error up to 5 times with the same idempotency key, waiting for `Retry-After` (1 to 30 s); the key is kept until the start succeeds or is refused, so a later `pay` for the same attempt reuses it, and `logIn` or `logOut` drops it. `method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Only `success`, `captured` and `partially_refunded` return `.success`; `authorised` (funds held, no access yet) and any status the SDK does not know count as still waiting, so a wait that ends on them returns `.pending`. `failed`, `expired`, `cancelled`, `blocked`, `refunded` and `reversed` return `.failed`. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
 
 ### Apple Pay
 

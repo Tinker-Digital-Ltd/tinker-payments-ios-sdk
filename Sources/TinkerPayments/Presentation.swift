@@ -47,8 +47,8 @@ final class LiveSheet: NSObject, PaymentSheet, SFSafariViewControllerDelegate, U
     @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) throws {
         guard slot.take(onClose) else { throw TinkerError.presentationInProgress }
         guard let top = topViewController() else {
-            slot.release()
-            return
+            slot.discard()
+            throw TinkerError.noWindow
         }
         let controller = SafariController(url: url)
         controller.delegate = self
