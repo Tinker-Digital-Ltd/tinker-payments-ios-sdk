@@ -35,6 +35,18 @@ final class ReviewFixesTests: XCTestCase {
         XCTAssertEqual(clock.sleeps, [2.5, 7])
     }
 
+    func testStartingAPaymentWaitsForRetryAfterBetweenOneAndThirtySeconds() async throws {
+        transport.stubSequence("POST client/payments", [
+            .json(202, fixture("error_store_unavailable"), ["Retry-After": "7"]), failure(503, headers: ["Retry-After": "0"]),
+            failure(503, headers: ["Retry-After": "600"]), failure(503), .json(201, fixture("payment_success"))
+        ])
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        let clock = FakeClock()
+        _ = try await makeEngine(transport, store, tokens: InMemoryTokenStore("tok"), clock: clock)
+            .pay(body: ["product_id": "p1"], method: checkout, details: .init())
+        XCTAssertEqual(clock.sleeps.prefix(4), [7, 1, 30, 1])
+    }
+
     func testPollingStillThrowsOnClientErrors() async throws {
         transport.stub("GET client/payments/\(paymentID)", .json(404, fixture("error_store_unavailable")))
         do {

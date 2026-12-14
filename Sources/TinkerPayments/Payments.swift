@@ -185,9 +185,11 @@ extension Engine {
             } catch let error as TinkerError {
                 if error.apiCode == "USE_STORE_BILLING" { throw TinkerError.useStoreBilling }
                 var retryable = error.httpStatus == 202 || error.httpStatus == 503
+                var wait: TimeInterval = 1
                 if case .network = error { retryable = true }
+                if case .api(_, _, _, _, let retryAfter?) = error { wait = min(max(1, retryAfter), 30) }
                 guard retryable, attempt < 5 else { throw error }
-                try await clock.sleep(1)
+                try await clock.sleep(wait)
             }
         }
         throw TinkerError.api(code: "INVALID_RESPONSE", message: "The payment could not be started", status: 0)
