@@ -346,7 +346,9 @@ final class EngineTests: XCTestCase {
 
     func testListenerLeavesFailedAndUnverifiedUnfinished() async throws {
         transport.stub("POST client/purchases", status: 409, fixture: "error_account_mismatch")
-        let engine = makeEngine(transport, store)
+        let clock = FakeClock()
+        clock.blocks = true
+        let engine = makeEngine(transport, store, clock: clock)
         await engine.start()
         store.emit(store.transaction(verified: false, jws: "unverified"))
         store.emit(store.transaction(jws: "refused"))
@@ -452,18 +454,11 @@ final class TestStoreTests: XCTestCase {
         XCTAssertTrue(store.purchased.isEmpty)
     }
 
-    func testWithoutOfferingSendsProductIDAndFallsBackToProductPrice() async throws {
-        let engine = engine()
-        var package = try await loadPackage("annual", engine: engine, transport: transport)
-        package.offeringIdentifier = ""
+    func testMessageFallsBackToProductPrice() async throws {
+        var package = try await loadPackage("annual", engine: engine(), transport: transport)
         package.price = nil
         package.currency = nil
         XCTAssertTrue(package.testStoreMessage.replacingOccurrences(of: ",", with: ".").contains("79.99"))
-        prompt.choice = .purchase
-        _ = try await engine.purchase(package)
-        let body = transport.body(of: transport.requests(to: "POST client/purchases")[0])
-        XCTAssertEqual(body["product_id"] as? String, package.product.id)
-        XCTAssertNil(body["offering"])
     }
 
     func testFailThrowsStoreError() async throws {

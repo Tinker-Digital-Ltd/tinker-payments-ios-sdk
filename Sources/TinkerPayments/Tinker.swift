@@ -9,6 +9,7 @@ public final class Tinker: @unchecked Sendable {
     private let updates = Broadcaster<CustomerInfo>()
 
     private var configurationError: String?
+    private var options: [String?]?
 
     init() {}
 
@@ -20,12 +21,18 @@ public final class Tinker: @unchecked Sendable {
     }
 
     func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
+        let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID]
+        lock.lock()
+        let unchanged = engine != nil && self.options == options
+        lock.unlock()
+        if unchanged { return }
         guard publicKey.hasPrefix("pk_") else {
             let reason = "The Tinker public key is invalid: it must start with pk_test_ (sandbox) or pk_live_ (live). Copy it from the app's page in the Tinker dashboard."
             Log(level: logLevel).error(reason)
             lock.lock()
             let previous = self.engine
             self.engine = nil
+            self.options = nil
             configurationError = reason
             lock.unlock()
             Task { await previous?.stop() }
@@ -38,6 +45,7 @@ public final class Tinker: @unchecked Sendable {
         lock.lock()
         let previous = self.engine
         self.engine = engine
+        self.options = options
         configurationError = nil
         lock.unlock()
         Task {
@@ -115,8 +123,14 @@ public final class Tinker: @unchecked Sendable {
     /// Pays for a package with Tinker Pay. Needs a signed-in customer. Use `purchase(_:)` for digital goods in the app.
     public func pay(_ package: Package, method: PaymentMethod, details: PaymentDetails = .init()) async throws -> PaymentResult {
         try await current().pay(
-            body: ["offering": package.offeringIdentifier, "package": package.identifier, "presented_offering_id": package.offeringIdentifier],
+            body: ["offering": package.offeringIdentifier, "package": package.identifier],
             method: method, details: details)
+    }
+
+    /// Opens Tinker's hosted paywall for an offering (`nil`: the current one) in an in-app browser sheet and returns the
+    /// refreshed customer info when the customer closes it. Needs a signed-in customer.
+    public func presentPaywall(offering: String? = nil) async throws -> CustomerInfo {
+        try await current().presentPaywall(offering: offering)
     }
 
     /// Pays for a Tinker product with Tinker Pay. Needs a signed-in customer.

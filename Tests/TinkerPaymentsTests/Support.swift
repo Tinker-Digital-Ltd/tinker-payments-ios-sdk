@@ -39,6 +39,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
     private var queues: [String: [StubResponse]] = [:]
     private(set) var requests: [URLRequest] = []
     let recorder: Recorder
+    var onSend: (@Sendable (String) async -> Void)?
 
     init(recorder: Recorder = Recorder()) { self.recorder = recorder }
 
@@ -79,6 +80,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
             return routes[route]
         }
         recorder.add("http \(route)")
+        await onSend?(route)
         switch response {
         case .json(let status, let data, let headers)?:
             return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
@@ -95,6 +97,7 @@ final class FakeStore: StoreKitClient, @unchecked Sendable {
     private let lock = NSLock()
     var outcome: StorePurchaseOutcome = .cancelled
     var entitlements: [StoreTransaction] = []
+    var unfinishedList: [StoreTransaction] = []
     var productList: [Product] = []
     private(set) var purchased: [(productID: String, token: UUID)] = []
     private var continuation: AsyncStream<StoreTransaction>.Continuation?
@@ -117,8 +120,13 @@ final class FakeStore: StoreKitClient, @unchecked Sendable {
 
     func currentEntitlements() async -> [StoreTransaction] { entitlements }
 
+    func unfinished() async -> [StoreTransaction] { unfinishedList }
+
+    private(set) var updatesCalls = 0
+
     func updates() -> AsyncStream<StoreTransaction> {
-        AsyncStream { continuation = $0 }
+        lock.withLock { updatesCalls += 1 }
+        return AsyncStream { continuation = $0 }
     }
 }
 
@@ -168,10 +176,12 @@ final class FakeClock: PaymentClock, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var sleeps: [TimeInterval] = []
     var onSleep: (@Sendable (Int) -> Void)?
+    var blocks = false
 
     func sleep(_ seconds: TimeInterval) async throws {
         let count = lock.withLock { () -> Int in sleeps.append(seconds); return sleeps.count }
         onSleep?(count)
+        if blocks { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
     }
 }
 

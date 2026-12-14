@@ -104,7 +104,7 @@ extension APIClient {
         let status = try await stripe(
             "payment_intents/\(Engine.pathComponent(intentID))/confirm", [("client_secret", clientSecret), ("payment_method", method)],
             key: publishableKey, field: "status")
-        return status == "succeeded" || status == "requires_capture"
+        return ["succeeded", "requires_capture", "processing"].contains(status)
     }
 
     private func stripe(_ path: String, _ fields: [(String, String)], key: String, field: String = "id") async throws -> String {

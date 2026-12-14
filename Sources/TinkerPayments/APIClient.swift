@@ -34,7 +34,6 @@ struct APIClient: Sendable {
         return url + "/"
     }
 
-    /// Sends `token` as a bearer token, or else `anonymousID`. Login sends both.
     func request<T: Decodable & Sendable>(
         _ method: String, _ path: String, body: [String: Any]? = nil, headers: [String: String] = [:], token: String?, anonymousID: String?
     ) async throws -> T {

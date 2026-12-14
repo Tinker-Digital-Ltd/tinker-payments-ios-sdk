@@ -17,6 +17,7 @@ protocol StoreKitClient: Sendable {
     func products(for ids: [String]) async throws -> [Product]
     func purchase(productID: String, package: String, appAccountToken: UUID) async throws -> StorePurchaseOutcome
     func currentEntitlements() async -> [StoreTransaction]
+    func unfinished() async -> [StoreTransaction]
     func updates() -> AsyncStream<StoreTransaction>
 }
 
@@ -64,6 +65,12 @@ struct LiveStoreKit: StoreKitClient {
     func currentEntitlements() async -> [StoreTransaction] {
         var transactions: [StoreTransaction] = []
         for await result in Transaction.currentEntitlements { transactions.append(StoreTransaction(result)) }
+        return transactions
+    }
+
+    func unfinished() async -> [StoreTransaction] {
+        var transactions: [StoreTransaction] = []
+        for await result in Transaction.unfinished { transactions.append(StoreTransaction(result)) }
         return transactions
     }
 

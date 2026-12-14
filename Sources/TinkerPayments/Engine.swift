@@ -4,7 +4,8 @@ import StoreKit
 typealias TokenProvider = @Sendable () async throws -> String
 
 actor Engine {
-    private static let anonymousIDKey = "com.tinkerpayments.anonymous_id"
+    private static let legacyAnonymousIDKey = "com.tinkerpayments.anonymous_id"
+    private static let retryDelays: [TimeInterval] = [5, 30, 300]
     private static let customerInfoKey = "com.tinkerpayments.customer_info."
 
     let api: APIClient
@@ -19,7 +20,10 @@ actor Engine {
     let applePay: ApplePaySheet
     let applePayMerchantID: String?
     private let testStore: TestStorePrompt
+    private let anonymousIDKey: String
     private var anonymousID: String
+    private var identity = 0
+    private var retries: [String: Task<Void, Never>] = [:]
     private(set) var token: String?
     private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
@@ -45,8 +49,16 @@ actor Engine {
         self.applePayMerchantID = applePayMerchantID
         self.testStore = testStore
         token = tokens.load()
-        anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
-        defaults.set(anonymousID, forKey: Self.anonymousIDKey)
+        anonymousIDKey = Self.legacyAnonymousIDKey + "." + api.publicKey
+        if let scoped = defaults.string(forKey: anonymousIDKey) {
+            anonymousID = scoped
+        } else if let legacy = defaults.string(forKey: Self.legacyAnonymousIDKey) {
+            anonymousID = legacy
+            defaults.removeObject(forKey: Self.legacyAnonymousIDKey)
+        } else {
+            anonymousID = Self.newAnonymousID()
+        }
+        defaults.set(anonymousID, forKey: anonymousIDKey)
     }
 
     private static func newAnonymousID() -> String { "$anonymous:" + UUID().uuidString.lowercased() }
@@ -62,6 +74,12 @@ actor Engine {
     func stop() {
         listener?.cancel()
         listener = nil
+        cancelRetries()
+    }
+
+    private func cancelRetries() {
+        retries.values.forEach { $0.cancel() }
+        retries = [:]
     }
 
     func logIn(customerToken: String) async throws -> CustomerInfo {
@@ -85,6 +103,7 @@ actor Engine {
         let info: CustomerInfo = try await api.request(
             "POST", "client/login", token: customerToken, anonymousID: anonymousID)
         token = customerToken
+        identity += 1
         tokens.save(customerToken)
         return remember(info)
     }
@@ -94,13 +113,15 @@ actor Engine {
         token = nil
         tokenProvider = nil
         tokens.save(nil)
+        identity += 1
+        cancelRetries()
         anonymousID = Self.newAnonymousID()
-        defaults.set(anonymousID, forKey: Self.anonymousIDKey)
+        defaults.set(anonymousID, forKey: anonymousIDKey)
     }
 
     func customerInfo() async throws -> CustomerInfo {
         do {
-            return remember(try await send("GET", "client/customer"))
+            return try await sendCustomer("GET", "client/customer")
         } catch let error as TinkerError {
             guard case .network = error, let cached = cachedCustomerInfo() else { throw error }
             log.debug("Offline: returning the last known customer info")
@@ -122,7 +143,7 @@ actor Engine {
 
     func setAttributes(_ attributes: [String: String?]) async throws -> CustomerInfo {
         let values = attributes.mapValues { $0 as Any? ?? NSNull() }
-        return remember(try await send("POST", "client/attributes", body: ["attributes": values]))
+        return try await sendCustomer("POST", "client/attributes", body: ["attributes": values])
     }
 
     func offerings() async throws -> CustomerOfferings {
@@ -175,7 +196,13 @@ actor Engine {
             return .pending
         case .purchased(let transaction):
             guard transaction.isVerified else { throw TinkerError.unverifiedTransaction }
-            let info = try await post(transaction, offering: package.offeringIdentifier)
+            let info: CustomerInfo
+            do {
+                info = try await post(transaction, offering: package.offeringIdentifier)
+            } catch {
+                retryLater(transaction, offering: package.offeringIdentifier)
+                throw error
+            }
             await transaction.finish()
             return .success(info)
         }
@@ -189,26 +216,23 @@ actor Engine {
         case .fail:
             throw TinkerError.store(underlying: TestStoreFailure())
         case .purchase:
-            var body: [String: Any] = ["store": "TEST_STORE"]
-            if package.offeringIdentifier.isEmpty {
-                body["product_id"] = package.product.id
-            } else {
-                body["offering"] = package.offeringIdentifier
-                body["package"] = package.identifier
-                body["presented_offering_id"] = package.offeringIdentifier
-            }
-            return .success(remember(try await send("POST", "client/purchases", body: body)))
+            let body: [String: Any] = [
+                "store": "TEST_STORE", "offering": package.offeringIdentifier, "package": package.identifier,
+                "presented_offering_id": package.offeringIdentifier
+            ]
+            return .success(try await sendCustomer("POST", "client/purchases", body: body))
         }
     }
 
     func restorePurchases() async throws -> CustomerInfo {
+        for transaction in await store.unfinished() { await handleUpdate(transaction) }
         let signed = await store.currentEntitlements().filter(\.isVerified).map(\.jws)
         guard !signed.isEmpty else { return try await customerInfo() }
         var info: CustomerInfo?
         for start in stride(from: 0, to: signed.count, by: 100) {
             let chunk = Array(signed[start..<min(start + 100, signed.count)])
-            info = remember(try await send(
-                "POST", "client/purchases/restore", body: ["store": "APP_STORE", "signed_transactions": chunk]))
+            info = try await sendCustomer(
+                "POST", "client/purchases/restore", body: ["store": "APP_STORE", "signed_transactions": chunk])
         }
         return info!
     }
@@ -218,11 +242,31 @@ actor Engine {
             log.error("Ignoring a transaction update StoreKit could not verify")
             return
         }
+        if await sync(transaction, offering: nil) { return }
+        retryLater(transaction, offering: nil)
+    }
+
+    private func sync(_ transaction: StoreTransaction, offering: String?) async -> Bool {
         do {
-            _ = try await post(transaction, offering: nil)
+            _ = try await post(transaction, offering: offering)
             await transaction.finish()
+            return true
         } catch {
-            log.error("Could not send a transaction to Tinker; StoreKit delivers it again on next launch: \(error.localizedDescription)")
+            log.error("Could not send a transaction to Tinker; it is retried: \(error.localizedDescription)")
+            return (error as? TinkerError)?.apiCode.map(Self.permanentlyInvalid.contains) == true
+        }
+    }
+
+    private func retryLater(_ transaction: StoreTransaction, offering: String?) {
+        let key = transaction.jws
+        guard retries[key] == nil else { return }
+        retries[key] = Task {
+            for delay in Self.retryDelays {
+                do { try await clock.sleep(delay) } catch { return }
+                if Task.isCancelled { break }
+                if await sync(transaction, offering: offering) { break }
+            }
+            if !Task.isCancelled { retries[key] = nil }
         }
     }
 
@@ -232,12 +276,18 @@ actor Engine {
         var body: [String: Any] = ["store": "APP_STORE", "signed_transaction": transaction.jws]
         if let offering, !offering.isEmpty { body["presented_offering_id"] = offering }
         do {
-            return remember(try await send("POST", "client/purchases", body: body))
+            return try await sendCustomer("POST", "client/purchases", body: body)
         } catch let error as TinkerError where error.apiCode.map(Self.permanentlyInvalid.contains) == true {
             log.error("Finishing a transaction Tinker will never accept: \(error.localizedDescription)")
             await transaction.finish()
             throw error
         }
+    }
+
+    func sendCustomer(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> CustomerInfo {
+        let started = identity
+        let info: CustomerInfo = try await send(method, path, body: body)
+        return started == identity ? remember(info) : info
     }
 
     func send<T: Decodable & Sendable>(

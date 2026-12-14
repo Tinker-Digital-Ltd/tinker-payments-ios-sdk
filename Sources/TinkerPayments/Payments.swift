@@ -74,6 +74,7 @@ final class ClosedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
     func set() { lock.withLock { value = true } }
+    func claim() -> Bool { lock.withLock { defer { value = true }; return !value } }
     var isSet: Bool { lock.withLock { value } }
 }
 
@@ -142,9 +143,24 @@ extension Engine {
         return applePayMerchantID
     }
 
+    func presentPaywall(offering: String?) async throws -> CustomerInfo {
+        try requireLogin()
+        var components = URLComponents(string: "https://tinkerpayments.com/paywall")!
+        components.queryItems = [
+            URLQueryItem(name: "pk", value: api.publicKey), URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "return_url", value: "https://tinkerpayments.com/pay/return")
+        ] + (offering.map { [URLQueryItem(name: "offering", value: $0)] } ?? [])
+        let url = components.url!
+        let sheet = sheet
+        await withCheckedContinuation { continuation in
+            Task { @MainActor in sheet.present(url, onClose: { continuation.resume() }) }
+        }
+        return try await customerInfo()
+    }
+
     func cancelSubscription(id: String) async throws -> CustomerInfo {
         try requireLogin()
-        return remember(try await send("POST", "client/subscriptions/\(Self.pathComponent(id))/cancel"))
+        return try await sendCustomer("POST", "client/subscriptions/\(Self.pathComponent(id))/cancel")
     }
 
     func pay(body: [String: Any], method: PaymentMethod, details: PaymentDetails) async throws -> PaymentResult {
@@ -163,7 +179,7 @@ extension Engine {
 
     private func start(_ body: [String: Any]) async throws -> ClientPayment {
         let key = UUID().uuidString
-        for attempt in 1... {
+        for attempt in 1...5 {
             do {
                 return try await send("POST", "client/payments", body: body, headers: ["Idempotency-Key": key])
             } catch let error as TinkerError {
@@ -174,7 +190,7 @@ extension Engine {
                 try await clock.sleep(1)
             }
         }
-        fatalError()
+        throw TinkerError.api(code: "INVALID_RESPONSE", message: "The payment could not be started", status: 0)
     }
 
     private func follow(_ payment: ClientPayment) async throws -> PaymentResult {
@@ -241,14 +257,20 @@ extension Engine {
         var waited: TimeInterval = 0
         while true {
             let wasClosed = closed.isSet
+            var pause = Self.pollInterval
             do {
                 if let result = try await check() { return result }
             } catch let error as TinkerError {
-                guard case .network = error else { throw error }
+                switch error {
+                case .network: break
+                case .api(_, _, let status, _, let retryAfter) where status == 429 || status >= 500:
+                    pause = retryAfter ?? pause
+                default: throw error
+                }
             }
             if wasClosed || waited >= timeout { return nil }
-            try await clock.sleep(Self.pollInterval)
-            waited += Self.pollInterval
+            try await clock.sleep(pause)
+            waited += pause
         }
     }
 

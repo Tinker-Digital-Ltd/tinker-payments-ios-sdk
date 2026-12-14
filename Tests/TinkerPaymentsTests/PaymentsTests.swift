@@ -57,7 +57,7 @@ final class PaymentsTests: XCTestCase {
         let engine = engine()
         let package = try await loadPackage("monthly", engine: engine, transport: transport)
         _ = try await engine.pay(
-            body: ["offering": package.offeringIdentifier, "package": package.identifier, "presented_offering_id": package.offeringIdentifier],
+            body: ["offering": package.offeringIdentifier, "package": package.identifier],
             method: checkout, details: .init(phone: "254712345678", email: "a@b.c", name: "Ada", country: "KE"))
         let request = transport.requests(to: "POST client/payments")[0]
         let body = transport.body(of: request)
@@ -277,6 +277,14 @@ final class PaymentsTests: XCTestCase {
         XCTAssertEqual(transport.body(of: transport.requests(to: "POST client/payments")[0])["method"] as? String, "apple_pay")
     }
 
+    func testApplePayProcessingIsLeftToTheBackendPoll() async throws {
+        grantAfterBefore()
+        stubStripe(intentStatus: "processing")
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        assertSuccess(try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: applePayMethod, details: .init()))
+        XCTAssertEqual(applePay.completedWith, true)
+    }
+
     func testApplePayCancelled() async throws {
         stubStripe()
         applePay.cancels = true
@@ -325,6 +333,6 @@ final class PaymentsTests: XCTestCase {
     }
 }
 
-private func decodeMethod(_ json: String) -> PaymentMethod {
+func decodeMethod(_ json: String) -> PaymentMethod {
     try! JSONDecoder().decode(PaymentMethod.self, from: Data(json.utf8))
 }

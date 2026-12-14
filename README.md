@@ -47,7 +47,7 @@ A package the App Store did not return is still listed, with `isAvailable == fal
 
 ### Test store
 
-With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. Such packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
+With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. A failed App Store product query also makes every package a test-store package. Such packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
 
 ## Handling results and errors
 
@@ -63,9 +63,9 @@ do {
 }
 ```
 
-`TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`.
+`TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`, `loginRequired` (Tinker Pay or the paywall without `logIn`), `useStoreBilling` (the product must be bought with `purchase(_:)`), `walletNotSupported` (Google Pay on iOS).
 
-The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter`.
+The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished; the SDK retries after about 5 s, 30 s and 5 min, `restorePurchases()` sends unfinished transactions again, and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter`.
 
 React to changes (renewals, approvals, restores):
 
@@ -77,7 +77,7 @@ for await info in Tinker.shared.customerInfoUpdates { updateUI(info) }
 
 ## Identifying customers
 
-Without any call the customer is anonymous, identified by an ID stored on the device. To tie purchases to your own users, get a customer token from your backend and call:
+Without any call the customer is anonymous, identified by an ID stored on the device for each public key. Calling `configure` again with the same key and options does nothing. To tie purchases to your own users, get a customer token from your backend and call:
 
 ```swift
 try await Tinker.shared.logIn(customerToken: token)   // merges the anonymous customer; token kept in the Keychain
@@ -100,7 +100,7 @@ For payments through Tinker's own gateways. Needs a signed-in customer (`logIn`)
 
 ```swift
 let methods = try await Tinker.shared.paymentMethods(currency: "KES", country: "KE")   // Apple Pay is listed when applePayMerchantID is set
-let result = try await Tinker.shared.pay(package, method: methods[0], details: .init(phone: "254712345678"))
+let result = try await Tinker.shared.pay(package, method: methods[0], details: .init(phone: "254712345678"))   // or pay(productID:method:details:)
 switch result {
 case .success(let info): unlock(info)
 case .pending(let paymentID): break   // still waiting; check customerInfo() later
@@ -128,6 +128,18 @@ Without `applePayMerchantID`, `pay` with Apple Pay throws `TinkerError.notConfig
 
 **`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you.
 
+## Hosted paywall
+
+```swift
+let info = try await Tinker.shared.presentPaywall(offering: "default")   // nil: the current offering
+```
+
+Opens Tinker's hosted paywall in the in-app Safari sheet and returns the refreshed customer info when the customer closes it. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`. Purchases there are Tinker Pay payments, so the App Store rules for digital goods apply as for `pay`.
+
+## Logging
+
+`Tinker.configure(publicKey:logLevel:)` takes `.off`, `.error` or `.debug`; the default `.automatic` is `.debug` in DEBUG builds and `.off` in release builds. Tokens and signed transactions are never logged.
+
 ## Wrapping the SDK (Flutter, React Native)
 
 `CustomerInfo`, `EntitlementStatus`, `CustomerOfferings`, `Offering`, `Package`, `TinkerProduct` and `PaymentMethod` encode back to the backend's snake_case JSON with `TinkerJSON.encoder`. A `Package` also encodes `store_price` (the localised App Store price) and `is_available`. Get a package by identifier with `try await Tinker.shared.package(offering:identifier:)` (uses the last loaded offerings, loading them if needed); `PaymentMethod` and `PaymentDetails` have public initialisers.
@@ -140,10 +152,10 @@ Without `applePayMerchantID`, `pay` with Apple Pay throws `TinkerError.notConfig
 
 ## Limits (0.2.0)
 
-- No Google Pay (not available on iOS), no paywall UI. Apple Pay cards that need extra authentication (3-D Secure) fail.
+- No Google Pay (not available on iOS), no native paywall UI (`presentPaywall` opens the hosted one). Apple Pay cards that need extra authentication (3-D Secure) fail.
 - `setAttributes` needs a signed-in customer.
 - Subscription management, plan changes and promotional offers are not included.
 
 ## Privacy
 
-The SDK stores an anonymous ID and the last customer info in `UserDefaults` and sends the ID and signed transactions to Tinker. `PrivacyInfo.xcprivacy` declares UserDefaults access (reason `CA92.1`), User ID and Purchase History collected for app functionality, no tracking. Update your App Store privacy answers to match.
+The SDK stores an anonymous ID (per public key) and the last customer info in `UserDefaults` and sends the ID and signed transactions to Tinker. `PrivacyInfo.xcprivacy` declares UserDefaults access (reason `CA92.1`), User ID, Payment Info (the Apple Pay token, sent to Stripe) and Purchase History collected for app functionality, no tracking. Update your App Store privacy answers to match.
