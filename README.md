@@ -45,6 +45,10 @@ for package in offerings.current?.packages ?? [] {
 
 A package the App Store did not return is still listed, with `isAvailable == false`.
 
+### Test store
+
+With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. Such packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
+
 ## Handling results and errors
 
 ```swift

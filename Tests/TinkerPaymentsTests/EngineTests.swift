@@ -386,3 +386,82 @@ final class EngineTests: XCTestCase {
         await eventually { transport.requests(to: "POST client/store_products").count == 2 }
     }
 }
+
+final class TestStoreTests: XCTestCase {
+    var transport: StubTransport!
+    var store: FakeStore!
+    var prompt: FakeTestStore!
+
+    override func setUp() {
+        transport = StubTransport()
+        store = FakeStore()
+        prompt = FakeTestStore()
+        transport.stub("GET client/customer", fixture: "customer_pro")
+        transport.stub("POST client/purchases", fixture: "customer_pro")
+    }
+
+    private func engine(key: String = "pk_test_abc") -> Engine {
+        makeEngine(transport, store, publicKey: key, testStore: prompt)
+    }
+
+    func testPackageWithoutStoreProductIsAvailableAndTestStore() async throws {
+        let package = try await loadPackage("monthly", engine: engine(), transport: transport)
+        XCTAssertTrue(package.isTestStore)
+        XCTAssertTrue(package.isAvailable)
+        XCTAssertEqual(package.product.price, 9.99)
+        XCTAssertTrue(package.testStoreMessage.contains("Pro monthly"))
+        XCTAssertTrue(package.testStoreMessage.contains("monthly"))
+    }
+
+    func testLiveKeyNeverUsesTestStore() async throws {
+        let live = engine(key: "pk_live_abc")
+        let package = try await loadPackage("monthly", engine: live, transport: transport)
+        XCTAssertFalse(package.isTestStore)
+        XCTAssertFalse(package.isAvailable)
+        prompt.choice = .purchase
+        guard case .userCancelled = try await live.purchase(package) else { return XCTFail("expected cancel") }
+        XCTAssertEqual(store.purchased.count, 1)
+        XCTAssertTrue(prompt.asked.isEmpty)
+        XCTAssertTrue(transport.requests(to: "POST client/purchases").isEmpty)
+    }
+
+    func testStoreKitProductNeverUsesTestStore() async throws {
+        var package = try await loadPackage("monthly", engine: engine(), transport: transport)
+        package.isTestStore = false
+        store.outcome = .cancelled
+        let result = try await engine().purchase(package)
+        guard case .userCancelled = result else { return XCTFail("expected cancel") }
+        XCTAssertEqual(store.purchased.count, 1)
+        XCTAssertTrue(prompt.asked.isEmpty)
+    }
+
+    func testPurchasePostsTestStoreBody() async throws {
+        let engine = engine()
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        prompt.choice = .purchase
+        guard case .success(let info) = try await engine.purchase(package) else { return XCTFail("expected success") }
+        XCTAssertTrue(info.entitlements.active.keys.contains("pro_plus"))
+        let body = transport.body(of: transport.requests(to: "POST client/purchases")[0])
+        XCTAssertEqual(body["store"] as? String, "TEST_STORE")
+        XCTAssertEqual(body["product_id"] as? String, package.product.id)
+        XCTAssertEqual(body["presented_offering_id"] as? String, "default")
+        XCTAssertNil(body["signed_transaction"])
+        XCTAssertTrue(store.purchased.isEmpty)
+    }
+
+    func testFailThrowsStoreError() async throws {
+        let engine = engine()
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        prompt.choice = .fail
+        do { _ = try await engine.purchase(package); XCTFail("expected error") } catch TinkerError.store {}
+        XCTAssertTrue(transport.requests(to: "POST client/purchases").isEmpty)
+    }
+
+    func testCancelReturnsUserCancelled() async throws {
+        let engine = engine()
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        prompt.choice = .cancel
+        guard case .userCancelled = try await engine.purchase(package) else { return XCTFail("expected cancel") }
+        XCTAssertTrue(transport.requests(to: "POST client/purchases").isEmpty)
+    }
+}

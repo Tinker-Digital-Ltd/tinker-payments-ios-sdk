@@ -238,8 +238,10 @@ public struct Package: Codable, Sendable {
     /// The App Store product, with the localised price. Nil when the App Store did not return it.
     public internal(set) var storeProduct: Product?
 
-    /// False when the App Store did not return the product; the package cannot be bought.
-    public var isAvailable: Bool { storeProduct != nil }
+    /// False when neither the App Store nor the test store can sell the package.
+    public var isAvailable: Bool { storeProduct != nil || isTestStore }
+    /// True when the sandbox test store sells this package: a `pk_test_` key and no App Store product.
+    public internal(set) var isTestStore = false
     public var storeProductID: String? { product.storeProductIDs["APP_STORE"] }
 
     enum CodingKeys: String, CodingKey {

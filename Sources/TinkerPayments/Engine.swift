@@ -18,6 +18,7 @@ actor Engine {
     let clock: PaymentClock
     let applePay: ApplePaySheet
     let applePayMerchantID: String?
+    private let testStore: TestStorePrompt
     private var anonymousID: String
     private(set) var token: String?
     private var tokenProvider: TokenProvider?
@@ -28,6 +29,7 @@ actor Engine {
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
         applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil,
+        testStore: TestStorePrompt = LiveTestStorePrompt(),
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
         self.api = api
@@ -41,6 +43,7 @@ actor Engine {
         self.clock = clock
         self.applePay = applePay
         self.applePayMerchantID = applePayMerchantID
+        self.testStore = testStore
         token = tokens.load()
         anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
         defaults.set(anonymousID, forKey: Self.anonymousIDKey)
@@ -128,7 +131,7 @@ actor Engine {
         for case let id? in result.offerings.flatMap(\.packages).map(\.storeProductID) where !ids.contains(id) {
             ids.append(id)
         }
-        guard !ids.isEmpty else { loadedOfferings = result; return result }
+        guard !ids.isEmpty else { loadedOfferings = attach([:], to: result); return loadedOfferings! }
 
         let products: [Product]
         do {
@@ -141,7 +144,7 @@ actor Engine {
         let found = Dictionary(products.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         result = attach(found, to: result)
         let missing = ids.filter { found[$0] == nil }
-        for package in result.offerings.flatMap(\.packages) where !package.isAvailable {
+        for package in result.offerings.flatMap(\.packages) where package.storeProductID != nil && package.storeProduct == nil && !package.isTestStore {
             log.error(TinkerError.productUnavailable(productID: package.storeProductID, package: package.identifier).localizedDescription)
         }
         report(found: ids.filter { found[$0] != nil }, missing: missing)
@@ -158,6 +161,7 @@ actor Engine {
     }
 
     func purchase(_ package: Package) async throws -> PurchaseResult {
+        if package.isTestStore { return try await purchaseWithTestStore(package) }
         guard let productID = package.storeProductID else {
             throw TinkerError.productUnavailable(productID: nil, package: package.identifier)
         }
@@ -174,6 +178,20 @@ actor Engine {
             let info = try await post(transaction, offering: package.offeringIdentifier)
             await transaction.finish()
             return .success(info)
+        }
+    }
+
+    private func purchaseWithTestStore(_ package: Package) async throws -> PurchaseResult {
+        log.debug("No App Store product for package \(package.identifier): using the Tinker test store")
+        switch await testStore.ask(package) {
+        case .cancel:
+            return .userCancelled
+        case .fail:
+            throw TinkerError.store(underlying: TestStoreFailure())
+        case .purchase:
+            var body: [String: Any] = ["store": "TEST_STORE", "product_id": package.product.id]
+            if !package.offeringIdentifier.isEmpty { body["presented_offering_id"] = package.offeringIdentifier }
+            return .success(remember(try await send("POST", "client/purchases", body: body)))
         }
     }
 
@@ -237,6 +255,7 @@ actor Engine {
                 var package = package
                 package.offeringIdentifier = offering.identifier
                 package.storeProduct = package.storeProductID.flatMap { products[$0] }
+                package.isTestStore = api.publicKey.hasPrefix("pk_test_") && package.storeProduct == nil
                 return package
             }
             return offering

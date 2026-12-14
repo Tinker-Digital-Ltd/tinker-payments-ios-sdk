@@ -19,7 +19,7 @@ public final class Tinker: @unchecked Sendable {
         shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay()) {
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
         guard publicKey.hasPrefix("pk_") else {
             let reason = "The Tinker public key is invalid: it must start with pk_test_ (sandbox) or pk_live_ (live). Copy it from the app's page in the Tinker dashboard."
             Log(level: logLevel).error(reason)
@@ -34,7 +34,7 @@ public final class Tinker: @unchecked Sendable {
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
             tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
-            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, publish: { [updates] in updates.send($0) })
+            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, testStore: testStore, publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
         self.engine = engine
@@ -130,7 +130,7 @@ public final class Tinker: @unchecked Sendable {
         try await current().cancelSubscription(id: id)
     }
 
-    /// Buys a package: shows the App Store sheet, sends the transaction to Tinker, then finishes it.
+    /// Buys a package: shows the App Store sheet (or, with a `pk_test_` key and no App Store product, the Tinker test store alert), sends the transaction to Tinker, then finishes it.
     public func purchase(_ package: Package) async throws -> PurchaseResult {
         try await current().purchase(package)
     }

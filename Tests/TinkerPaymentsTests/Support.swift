@@ -175,6 +175,16 @@ final class FakeClock: PaymentClock, @unchecked Sendable {
     }
 }
 
+final class FakeTestStore: TestStorePrompt, @unchecked Sendable {
+    private let lock = NSLock()
+    var choice: TestStoreChoice = .cancel
+    private(set) var asked: [Package] = []
+
+    func ask(_ package: Package) async -> TestStoreChoice {
+        lock.withLock { asked.append(package); return choice }
+    }
+}
+
 func makeDefaults() -> UserDefaults {
     let name = "tinker-tests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!
@@ -185,11 +195,12 @@ func makeDefaults() -> UserDefaults {
 func makeEngine(
     _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(), sheet: PaymentSheet = FakeSheet(), clock: PaymentClock = FakeClock(),
     applePay: ApplePaySheet = FakeApplePay(), applePayMerchantID: String? = nil,
+    publicKey: String = "pk_live_abc", testStore: TestStorePrompt = FakeTestStore(),
     now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
 ) -> Engine {
     Engine(
-        api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens, sheet: sheet, clock: clock,
-        log: Log(level: .off), applePay: applePay, applePayMerchantID: applePayMerchantID, now: now, publish: publish)
+        api: APIClient(publicKey: publicKey, baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens, sheet: sheet, clock: clock,
+        log: Log(level: .off), applePay: applePay, applePayMerchantID: applePayMerchantID, testStore: testStore, now: now, publish: publish)
 }
 
 func loadPackage(_ identifier: String, engine: Engine, transport: StubTransport) async throws -> Package {

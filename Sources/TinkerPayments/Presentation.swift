@@ -5,15 +5,19 @@ import StoreKit
 import SafariServices
 import UIKit
 
+@MainActor func topViewController() -> UIViewController? {
+    var top = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+    while let presented = top?.presentedViewController { top = presented }
+    return top
+}
+
 final class LiveSheet: NSObject, PaymentSheet, SFSafariViewControllerDelegate, @unchecked Sendable {
     @MainActor private var controller: SFSafariViewController?
     @MainActor private var onClose: (@Sendable () -> Void)?
 
     @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) {
-        var top = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        guard let top else {
+        guard let top = topViewController() else {
             onClose()
             return
         }
