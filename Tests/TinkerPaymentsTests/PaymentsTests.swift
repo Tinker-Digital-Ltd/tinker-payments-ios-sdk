@@ -217,11 +217,10 @@ final class PaymentsTests: XCTestCase {
         }
     }
 
-    func testNoWindowFailsThePaymentPageAndThePaywallAndLeavesNothingStuck() async throws {
+    func testNoWindowFailsThePaymentPageAndLeavesNothingStuck() async throws {
         sheet.error = TinkerError.noWindow
         let engine = engine()
         await assertNoWindow { _ = try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init()) }
-        await assertNoWindow { _ = try await engine.presentPaywall(offering: nil) }
         sheet.error = nil
         grantAfterBefore()
         transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")

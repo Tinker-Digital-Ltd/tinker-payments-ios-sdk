@@ -150,46 +150,6 @@ final class AdversarialTests: XCTestCase {
         }
     }
 
-    func testPaywallTokenIsPercentEncodedInTheFragmentOnly() async throws {
-        let sheet = FakeSheet()
-        let engine = makeEngine(transport, store, tokens: InMemoryTokenStore("a+b/c=d.e&f"), sheet: sheet)
-        let task = Task { try await engine.presentPaywall(offering: nil) }
-        await eventually { !sheet.presented.isEmpty }
-        let components = URLComponents(url: sheet.presented[0], resolvingAgainstBaseURL: false)!
-        XCTAssertEqual(components.percentEncodedFragment, "token=a%2Bb%2Fc%3Dd.e%26f")
-        XCTAssertFalse(components.percentEncodedQuery!.contains("token"))
-        XCTAssertFalse(components.percentEncodedQuery!.contains("a%2Bb"))
-        sheet.closeByCustomer()
-        _ = try await task.value
-    }
-
-    func testPaywallOpensTheConfiguredSiteAndReturnsThere() async throws {
-        let sheet = FakeSheet()
-        let engine = makeEngine(transport, store, tokens: InMemoryTokenStore("tok"), sheet: sheet, paywallBaseURL: URL(string: "http://localhost:3000/"))
-        let task = Task { try await engine.presentPaywall(offering: nil) }
-        await eventually { !sheet.presented.isEmpty }
-        let components = URLComponents(url: sheet.presented[0], resolvingAgainstBaseURL: false)!
-        XCTAssertEqual(components.string?.prefix(31), "http://localhost:3000/paywall?p")
-        XCTAssertEqual(components.queryItems?.first { $0.name == "return_url" }?.value, "http://localhost:3000/pay/return")
-        sheet.closeByCustomer()
-        _ = try await task.value
-    }
-
-    func testPaywallNeverLogsTheTokenOrTheUrl() async throws {
-        let marker = "secret-\(UUID().uuidString)"
-        let sheet = FakeSheet()
-        let engine = makeEngine(transport, store, tokens: InMemoryTokenStore(marker), sheet: sheet, logLevel: .debug)
-        Log(level: .debug).debug("probe-\(marker.count)")
-        let task = Task { try await engine.presentPaywall(offering: nil) }
-        await eventually { !sheet.presented.isEmpty }
-        sheet.closeByCustomer()
-        _ = try await task.value
-        let logStore = try OSLogStore(scope: .currentProcessIdentifier)
-        let entries = try logStore.getEntries().compactMap { $0 as? OSLogEntryLog }.filter { $0.subsystem == "com.tinkerpayments.sdk" }
-        XCTAssertTrue(entries.contains { $0.composedMessage == "probe-\(marker.count)" })
-        XCTAssertFalse(entries.contains { $0.composedMessage.contains(marker) || $0.composedMessage.contains("/paywall") })
-    }
-
     func testPaymentWithNullEntitlementIDsStillDecodes() async throws {
         let text = String(data: fixture("payment_success"), encoding: .utf8)!
             .replacingOccurrences(of: #""entitlement_ids":\s*\[[^\]]*\]"#, with: #""entitlement_ids": null"#, options: .regularExpression)

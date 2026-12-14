@@ -16,13 +16,12 @@ public final class Tinker: @unchecked Sendable {
     /// Starts the SDK with an anonymous customer and begins listening for App Store transactions.
     /// `baseURL` overrides the API host, for example `http://localhost:8080` for a local backend.
     /// `applePayMerchantID` turns on Apple Pay in `paymentMethods()` and `pay`.
-    /// `paywallBaseURL` overrides the site that hosts the paywall (default `https://tinkerpayments.com`).
-    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic, applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil) {
-        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID, paywallBaseURL: paywallBaseURL)
+    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic, applePayMerchantID: String? = nil) {
+        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
-        let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID, paywallBaseURL?.absoluteString]
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, paywall: PaywallPresenter = LivePaywall(), store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
+        let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID]
         lock.lock()
         let unchanged = engine != nil && self.options == options
         let keyChanged = (self.options?.first ?? nil) != publicKey
@@ -44,7 +43,7 @@ public final class Tinker: @unchecked Sendable {
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
             tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
-            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, paywallBaseURL: paywallBaseURL, testStore: testStore, publish: { [updates] in updates.send($0) })
+            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, paywall: paywall, testStore: testStore, publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
         self.engine = engine
@@ -131,9 +130,10 @@ public final class Tinker: @unchecked Sendable {
             method: method, details: details)
     }
 
-    /// Opens Tinker's hosted paywall for an offering (`nil`: the current one) in an in-app browser sheet and returns the
-    /// refreshed customer info when the customer closes it. Needs a signed-in customer.
-    public func presentPaywall(offering: String? = nil) async throws -> CustomerInfo {
+    /// Shows a native paywall for an offering (`nil`: the current one): its packages with the store's prices, a buy button
+    /// for each and "Restore purchases". Purchases go through the App Store (or the test store with a `pk_test_` key).
+    /// Returns when the customer has bought, has restored or closes it. Works for an anonymous customer.
+    public func presentPaywall(offering: String? = nil) async throws -> PaywallResult {
         try await current().presentPaywall(offering: offering)
     }
 

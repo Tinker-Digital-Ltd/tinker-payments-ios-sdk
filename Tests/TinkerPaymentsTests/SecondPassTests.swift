@@ -40,18 +40,13 @@ final class SecondPassTests: XCTestCase {
         let sheet = FakeSheet()
         let applePay = FakeApplePay()
         let engine = makeEngine(transport, store, tokens: InMemoryTokenStore("tok"), sheet: sheet, applePay: applePay, applePayMerchantID: "merchant.test")
-        transport.stub("POST client/payments", status: 201, fixture: "payment_wallet")
-        let first = Task { try await engine.presentPaywall(offering: nil) }
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_pending")
+        let first = Task { try await engine.pay(body: ["product_id": "p1"], method: checkout, details: .init()) }
         await eventually { !sheet.presented.isEmpty }
-        do { _ = try await engine.presentPaywall(offering: nil); XCTFail("expected error") } catch { XCTAssertEqual(code(error), "PRESENTATION_IN_PROGRESS") }
         do { _ = try await pay(engine, applePayMethod); XCTFail("expected error") } catch { XCTAssertEqual(code(error), "PRESENTATION_IN_PROGRESS") }
         XCTAssertTrue(applePay.requests.isEmpty)
         sheet.closeByCustomer()
         _ = try await first.value
-        let again = Task { try await engine.presentPaywall(offering: nil) }
-        await eventually { sheet.presented.count == 2 }
-        sheet.closeByCustomer()
-        _ = try await again.value
     }
 
     func testServerErrorsOnPaymentStartRetryWithTheSameKey() async throws {

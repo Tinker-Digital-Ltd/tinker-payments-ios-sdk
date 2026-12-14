@@ -143,27 +143,4 @@ final class ReviewFixesTests: XCTestCase {
         tinker.configure(publicKey: "pk_live_x", baseURL: nil, logLevel: .off, store: third)
         await eventually { third.updatesCalls == 1 }
     }
-
-    func testPaywallOpensHostedPageAndReturnsRefreshedInfo() async throws {
-        let sheet = FakeSheet()
-        let engine = makeEngine(transport, store, tokens: InMemoryTokenStore("tok"), sheet: sheet, publicKey: "pk_test_abc")
-        let task = Task { try await engine.presentPaywall(offering: "default") }
-        await eventually { !sheet.presented.isEmpty }
-        let items = URLComponents(url: sheet.presented[0], resolvingAgainstBaseURL: false)!.queryItems!
-        XCTAssertEqual(sheet.presented[0].path, "/paywall")
-        XCTAssertEqual(items.first { $0.name == "pk" }?.value, "pk_test_abc")
-        XCTAssertNil(items.first { $0.name == "token" })
-        XCTAssertEqual(sheet.presented[0].fragment, "token=tok")
-        XCTAssertEqual(sheet.presented[0].host, "tinkerpayments.com")
-        XCTAssertEqual(items.first { $0.name == "offering" }?.value, "default")
-        XCTAssertNotNil(items.first { $0.name == "return_url" })
-        XCTAssertTrue(transport.requests(to: "GET client/customer").isEmpty)
-        sheet.closeByCustomer()
-        let info = try await task.value
-        XCTAssertNotNil(info.entitlements.active["pro_plus"])
-    }
-
-    func testPaywallNeedsSignedInCustomer() async throws {
-        do { _ = try await makeEngine(transport, store).presentPaywall(offering: nil); XCTFail("expected error") } catch TinkerError.loginRequired {}
-    }
 }

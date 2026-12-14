@@ -152,30 +152,6 @@ extension Engine {
         return applePayMerchantID
     }
 
-    func presentPaywall(offering: String?) async throws -> CustomerInfo {
-        try requireLogin()
-        var components = URLComponents(string: paywallBaseURL + "/paywall")!
-        components.percentEncodedQueryItems = [
-            ("pk", api.publicKey), ("return_url", paywallBaseURL + "/pay/return"), ("offering", offering)
-        ].compactMap { name, value in value.map { URLQueryItem(name: name, value: Self.pathComponent($0)) } }
-        components.percentEncodedFragment = "token=" + Self.pathComponent(token ?? "")
-        let url = components.url!
-        let sheet = sheet
-        try await exclusivelyPresenting {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let once = ClosedFlag()
-                Task { @MainActor in
-                    do {
-                        try sheet.present(url, onClose: { if once.claim() { continuation.resume() } })
-                    } catch {
-                        if once.claim() { continuation.resume(throwing: error) }
-                    }
-                }
-            }
-        }
-        return try await customerInfo()
-    }
-
     func cancelSubscription(id: String) async throws -> CustomerInfo {
         try requireLogin()
         return try await sendCustomer("POST", "client/subscriptions/\(Self.pathComponent(id))/cancel")

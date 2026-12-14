@@ -53,6 +53,10 @@ public enum TinkerError: Error, LocalizedError {
         .api(code: "PRESENTATION_IN_PROGRESS", message: "Another Tinker sheet is already showing. Wait for it to close before opening another.", status: 0)
     }
 
+    static func offeringUnavailable(_ message: String) -> TinkerError {
+        .api(code: "OFFERING_UNAVAILABLE", message: message, status: 0)
+    }
+
     static var noWindow: TinkerError {
         .api(code: "PRESENTATION_UNAVAILABLE", message: "No window is available to present from. Call this while the app has a visible window.", status: 0)
     }

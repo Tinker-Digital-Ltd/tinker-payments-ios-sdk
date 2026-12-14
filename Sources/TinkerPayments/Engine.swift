@@ -25,7 +25,7 @@ actor Engine {
     let clock: PaymentClock
     let applePay: ApplePaySheet
     let applePayMerchantID: String?
-    let paywallBaseURL: String
+    let paywall: PaywallPresenter
     private let testStore: TestStorePrompt
     private let anonymousIDKey: String
     private var anonymousID: String
@@ -59,7 +59,7 @@ actor Engine {
 
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
-        applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil,
+        applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil, paywall: PaywallPresenter = LivePaywall(),
         testStore: TestStorePrompt = LiveTestStorePrompt(),
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
@@ -74,7 +74,7 @@ actor Engine {
         self.clock = clock
         self.applePay = applePay
         self.applePayMerchantID = applePayMerchantID
-        self.paywallBaseURL = (paywallBaseURL?.absoluteString ?? "https://tinkerpayments.com").replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        self.paywall = paywall
         self.testStore = testStore
         anonymousIDKey = Self.legacyAnonymousIDKey + "." + api.publicKey
         if let scoped = defaults.string(forKey: anonymousIDKey) {
@@ -297,6 +297,31 @@ actor Engine {
                 "presented_offering_id": package.offeringIdentifier
             ]
             return .success(try await sendCustomer("POST", "client/purchases", body: body))
+        }
+    }
+
+    func presentPaywall(offering identifier: String?) async throws -> PaywallResult {
+        try await exclusivelyPresenting {
+            let all = try await offerings()
+            guard let offering = identifier == nil ? all.current : all.offerings.first(where: { $0.identifier == identifier }) else {
+                throw TinkerError.offeringUnavailable(identifier.map { "There is no offering \"\($0)\"." } ?? "There is no current offering.")
+            }
+            let paywall = paywall
+            return try await withCheckedThrowingContinuation { continuation in
+                Task { @MainActor in
+                    let model = PaywallModel(
+                        offering: offering, purchase: { try await self.purchase($0) }, restore: { try await self.restorePurchases() })
+                    guard !model.rows.isEmpty else {
+                        continuation.resume(throwing: TinkerError.offeringUnavailable("Offering \"\(offering.identifier)\" has no package that can be bought."))
+                        return
+                    }
+                    do {
+                        try paywall.present(model) { continuation.resume(returning: $0) }
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
         }
     }
 

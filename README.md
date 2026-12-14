@@ -67,7 +67,7 @@ do {
 }
 ```
 
-`TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`, `loginRequired` (Tinker Pay or the paywall without `logIn`), `useStoreBilling` (the product must be bought with `purchase(_:)`), `walletNotSupported` (Google Pay on iOS).
+`TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`, `loginRequired` (Tinker Pay without `logIn`), `useStoreBilling` (the product must be bought with `purchase(_:)`), `walletNotSupported` (Google Pay on iOS).
 
 The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished; the SDK retries after about 5 s, 30 s and 5 min, then again after the next successful API call and when the app returns to the foreground; `restorePurchases()` sends unfinished transactions again, and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. Other permanent 4xx refusals are not retried and stay unfinished. A purchase refused because it belongs to another customer (`ACCOUNT_TOKEN_MISMATCH`, `TRANSACTION_ALREADY_CLAIMED`, `RECEIPT_ALREADY_IN_USE`) is not retried in the session; it is sent once more after the next `logIn` or `logOut` and at the next launch. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter` (whole seconds, rounded up; from a seconds or HTTP-date `Retry-After`).
 
@@ -132,13 +132,19 @@ Without `applePayMerchantID`, `pay` with Apple Pay throws `TinkerError.notConfig
 
 **`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you.
 
-## Hosted paywall
+## Paywall
 
 ```swift
-let info = try await Tinker.shared.presentPaywall(offering: "default")   // nil: the current offering
+switch try await Tinker.shared.presentPaywall() {   // or presentPaywall(offering: "default")
+case .purchased(let info): break    // bought; info is the refreshed customer info
+case .restored(let info): break     // a restore found access this offering grants
+case .dismissed: break              // closed without buying
+}
 ```
 
-The page opens at `https://tinkerpayments.com/paywall` for every key, with the customer token in the URL fragment so it never reaches a server or a `Referer` header. Pass `paywallBaseURL:` to `Tinker.configure` to open another site, for example `URL(string: "http://localhost:3000")`. Opens Tinker's hosted paywall in the in-app Safari sheet and returns the refreshed customer info when the customer closes it. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`. Purchases there are Tinker Pay payments, so the App Store rules for digital goods apply as for `pay`.
+One call shows a native sheet for the current offering (or the one you name): the offering's display name, a row per package that can be bought with its product name, the store's localised price and billing period, a Buy button for each, Restore purchases and Close. Set `title` and `subtitle` in the offering's metadata to show them above the packages. Buying runs `purchase(_:)`: the App Store sheet, or the test-store alert with a `pk_test_` key. A failure shows its message in the sheet, which stays open for a retry; cancelling the store sheet does too. A successful purchase or restore closes it. Restore closes only when the customer then has an active entitlement that one of the offering's products grants; otherwise the sheet says nothing was found. It works for anonymous customers (no `logIn` needed), uses system fonts and colours, and supports Dynamic Type and VoiceOver.
+
+A missing or empty offering, or one with no package that can be bought, throws `TinkerError.api` with code `OFFERING_UNAVAILABLE` before anything shows.
 
 ## Logging
 
@@ -156,7 +162,7 @@ The page opens at `https://tinkerpayments.com/paywall` for every key, with the c
 
 ## Limits (0.2.0)
 
-- No Google Pay (not available on iOS), no native paywall UI (`presentPaywall` opens the hosted one). Apple Pay cards that need extra authentication (3-D Secure) fail.
+- No Google Pay (not available on iOS). Apple Pay cards that need extra authentication (3-D Secure) fail.
 - `setAttributes` needs a signed-in customer.
 - Subscription management, plan changes and promotional offers are not included.
 

@@ -58,6 +58,16 @@ final class Model: ObservableObject {
         }
     }
 
+    func showPaywall() async {
+        await run {
+            switch try await Tinker.shared.presentPaywall() {
+            case .purchased(let info): self.info = info; self.message = "Paywall: purchased"
+            case .restored(let info): self.info = info; self.message = "Paywall: restored"
+            case .dismissed: self.message = "Paywall: dismissed"
+            }
+        }
+    }
+
     func restore() async {
         await run {
             self.info = try await Tinker.shared.restorePurchases()
@@ -104,7 +114,10 @@ struct ContentView: View {
                             }
                         }
                     }
-                    Section { Button("Restore purchases") { Task { await model.restore() } } }
+                    Section {
+                        Button("Show paywall") { Task { await model.showPaywall() } }
+                        Button("Restore purchases") { Task { await model.restore() } }
+                    }
                 }
                 if model.offerings?.current != nil {
                     Section("Pay with Tinker Pay (pays for the first package)") {
