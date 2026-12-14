@@ -123,7 +123,9 @@ private extension JSONValue {
 
 extension Package {
     var periodDescription: String {
-        guard let billingPeriod else { return Self.accessDescription(product.accessPeriod) }
+        guard let billingPeriod else {
+            return product.accessPeriod == nil && product.productType == "consumable" ? "" : Self.accessDescription(product.accessPeriod)
+        }
         let words = ["weekly": "week", "monthly": "month", "quarterly": "quarter", "semi-annual": "6 months", "annual": "year"]
         return "per " + (words[billingPeriod] ?? billingPeriod)
     }

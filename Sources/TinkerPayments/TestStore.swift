@@ -9,7 +9,8 @@ protocol TestStorePrompt: Sendable {
 }
 
 struct TestStoreFailure: LocalizedError {
-    var errorDescription: String? { "The test purchase was failed on purpose in the Tinker test store." }
+    let productName: String
+    var errorDescription: String? { "The test purchase of \(productName) was failed on purpose in the Tinker test store." }
 }
 
 extension Package {

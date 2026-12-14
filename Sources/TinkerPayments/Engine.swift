@@ -290,7 +290,7 @@ actor Engine {
         case .cancel:
             return .userCancelled
         case .fail:
-            throw TinkerError.store(underlying: TestStoreFailure())
+            throw TinkerError.store(underlying: TestStoreFailure(productName: package.product.name))
         case .purchase:
             let body: [String: Any] = [
                 "store": "TEST_STORE", "offering": package.offeringIdentifier, "package": package.identifier,

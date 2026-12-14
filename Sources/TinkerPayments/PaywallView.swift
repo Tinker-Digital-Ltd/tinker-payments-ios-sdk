@@ -20,11 +20,11 @@ struct PaywallView: View {
                     ForEach(model.rows) { row in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(row.name).font(.headline)
-                            Text("\(row.price) \(row.period)").foregroundColor(.secondary)
+                            Text([row.price, row.period].filter { !$0.isEmpty }.joined(separator: " ")).foregroundColor(.secondary)
                             Button("Buy") { Task { await model.buy(row.id) } }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(model.isBusy)
-                                .accessibilityLabel("Buy \(row.name), \(row.price) \(row.period)")
+                                .accessibilityLabel("Buy \(row.name), \([row.price, row.period].filter { !$0.isEmpty }.joined(separator: " "))")
                         }
                         .padding(.vertical, 4)
                     }

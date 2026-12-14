@@ -53,12 +53,18 @@ final class PaywallModelTests: XCTestCase {
         }
     }
 
-    private func access(_ period: String?) -> String {
-        try! TinkerJSON.decoder.decode(Package.self, from: Data(#"{"identifier":"x","product":\#(productJSON(period))}"#.utf8)).periodDescription
+    private func access(_ period: String?, type: String? = nil) -> String {
+        try! TinkerJSON.decoder.decode(Package.self, from: Data(#"{"identifier":"x","product":\#(productJSON(period, type))}"#.utf8)).periodDescription
     }
 
-    private func productJSON(_ period: String?) -> String {
-        #"{"id":"p","type":"one_time","name":"P","price":1,"currency":"USD","access_period":\#(period.map { "\"\($0)\"" } ?? "null"),"store_product_ids":{},"is_active":true,"created_at":"2026-12-01T09:30:00Z"}"#
+    private func productJSON(_ period: String?, _ type: String? = nil) -> String {
+        #"{"id":"p","type":"one_time","name":"P","price":1,"currency":"USD","access_period":\#(period.map { "\"\($0)\"" } ?? "null"),"product_type":\#(type.map { "\"\($0)\"" } ?? "null"),"store_product_ids":{},"is_active":true,"created_at":"2026-12-01T09:30:00Z"}"#
+    }
+
+    func testConsumableWithoutAccessPeriodShowsThePriceAloneAndOthersKeepTheirWording() {
+        XCTAssertEqual(access(nil, type: "consumable"), "")
+        XCTAssertEqual(access(nil, type: "non_consumable"), "Lifetime access")
+        XCTAssertEqual(access("P7D", type: "consumable"), "Access for 7 days")
     }
 
     func testTitleAndSubtitleComeFromMetadataOnly() throws {
@@ -223,6 +229,16 @@ final class PaywallEngineTests: XCTestCase {
         XCTAssertNotNil(info.entitlements.active["pro_plus"])
         XCTAssertEqual(testStore.asked.map(\.identifier), ["monthly"])
         XCTAssertEqual(transport.body(of: transport.requests(to: "POST client/purchases")[0])["package"] as? String, "monthly")
+    }
+
+    func testTestStoreFailureReadsWithoutTheStoreKitPrefixAndRealFailuresKeepIt() async throws {
+        testStore.choice = .fail
+        let engine = engine()
+        let package = try await loadPackage("monthly", engine: engine, transport: transport)
+        do { _ = try await engine.purchase(package); XCTFail("expected error") } catch {
+            XCTAssertEqual(error.localizedDescription, "The test purchase of Pro monthly was failed on purpose in the Tinker test store.")
+        }
+        XCTAssertTrue(TinkerError.store(underlying: URLError(.badURL)).localizedDescription.hasPrefix("StoreKit failed: "))
     }
 
     func testUnavailablePackagesAreNotBuyable() async throws {
