@@ -6,10 +6,12 @@ private final class FakeKeychain: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     var updateStatus: OSStatus = errSecSuccess
     var addStatus: OSStatus = errSecSuccess
+    var deleteStatus: OSStatus = errSecSuccess
     private(set) var calls: [String] = []
-    func update(_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus { lock.withLock { calls.append("update"); return updateStatus } }
+    private(set) var lastUpdate: [String: Any] = [:]
+    func update(_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus { lock.withLock { calls.append("update"); lastUpdate = attributes; return updateStatus } }
     func add(_ item: [String: Any]) -> OSStatus { lock.withLock { calls.append("add"); return addStatus } }
-    func delete(_ query: [String: Any]) -> OSStatus { lock.withLock { calls.append("delete"); return errSecSuccess } }
+    func delete(_ query: [String: Any]) -> OSStatus { lock.withLock { calls.append("delete"); return deleteStatus } }
 }
 
 final class PresentationCoreTests: XCTestCase {
@@ -56,6 +58,14 @@ final class PresentationCoreTests: XCTestCase {
         XCTAssertEqual(backend.calls, ["update", "update", "update", "add"])
         store.save(nil)
         XCTAssertEqual(backend.calls.last, "delete")
+    }
+
+    func testAFailedDeleteOnLogOutOverwritesTheTokenSoItIsNotUsed() {
+        let backend = FakeKeychain()
+        backend.deleteStatus = errSecInteractionNotAllowed
+        KeychainTokenStore(account: "a", backend: backend).save(nil)
+        XCTAssertEqual(backend.calls, ["delete", "update"])
+        XCTAssertEqual(backend.lastUpdate[kSecValueData as String] as? Data, Data())
     }
 
     func testApplePaySummaryAmountFollowsTheCurrencyDigits() {

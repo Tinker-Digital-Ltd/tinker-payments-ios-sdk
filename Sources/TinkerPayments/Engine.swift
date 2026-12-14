@@ -1,5 +1,10 @@
 import Foundation
 import StoreKit
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 typealias TokenProvider = @Sendable () async throws -> String
 
@@ -47,6 +52,9 @@ actor Engine {
     private var reportedProducts: Set<String> = []
     private var listener: Task<Void, Never>?
     private var loadedOfferings: CustomerOfferings?
+    private var unsent: Set<String> = []
+    private var resyncing = false
+    private var foregroundObserver: NSObjectProtocol?
 
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
@@ -78,6 +86,12 @@ actor Engine {
         defaults.set(anonymousID, forKey: anonymousIDKey)
     }
 
+    #if canImport(UIKit)
+    static let foreground = UIApplication.willEnterForegroundNotification
+    #else
+    static let foreground = NSApplication.didBecomeActiveNotification
+    #endif
+
     private static func newAnonymousID() -> String { "$anonymous:" + UUID().uuidString.lowercased() }
 
     func start() {
@@ -86,12 +100,24 @@ actor Engine {
         listener = Task { [weak self] in
             for await transaction in updates { await self?.handleUpdate(transaction) }
         }
+        foregroundObserver = NotificationCenter.default.addObserver(forName: Self.foreground, object: nil, queue: nil) { [weak self] _ in
+            Task { await self?.resync() }
+        }
+    }
+
+    private func resync() async {
+        guard !resyncing, !stopped else { return }
+        resyncing = true
+        defer { resyncing = false }
+        for transaction in await store.unfinished() where retries[transaction.jws] == nil { await handleUpdate(transaction) }
     }
 
     func stop() {
         stopped = true
         listener?.cancel()
         listener = nil
+        foregroundObserver.map(NotificationCenter.default.removeObserver)
+        foregroundObserver = nil
         cancelRetries()
     }
 
@@ -221,7 +247,12 @@ actor Engine {
     }
 
     func purchase(_ package: Package) async throws -> PurchaseResult {
-        if package.isTestStore { return try await purchaseWithTestStore(package) }
+        if package.isTestStore {
+            guard api.publicKey.hasPrefix("pk_test_") else {
+                throw TinkerError.productUnavailable(productID: package.storeProductID, package: package.identifier)
+            }
+            return try await purchaseWithTestStore(package)
+        }
         guard let productID = package.storeProductID else {
             throw TinkerError.productUnavailable(productID: nil, package: package.identifier)
         }
@@ -241,7 +272,7 @@ actor Engine {
             } catch {
                 if Self.isIdentityBound(error) {
                     parked[transaction.jws] = Parked(transaction: transaction, offering: package.offeringIdentifier)
-                } else if !Self.isPermanent(error) {
+                } else if !Self.isRefused(error) {
                     retryLater(transaction, offering: package.offeringIdentifier)
                 }
                 throw error
@@ -296,8 +327,12 @@ actor Engine {
             await finish(transaction)
             return .done
         } catch {
-            if Self.isPermanent(error) { return .done }
+            if Self.isRefused(error) && !Self.isIdentityBound(error) {
+                unsent.remove(transaction.jws)
+                return .done
+            }
             if Self.isIdentityBound(error) {
+                unsent.remove(transaction.jws)
                 log.error("A transaction belongs to another customer; it is sent again after the next sign-in or launch: \(error.localizedDescription)")
                 parked[transaction.jws] = Parked(transaction: transaction, offering: offering)
                 return .parked
@@ -309,6 +344,7 @@ actor Engine {
 
     private func retryLater(_ transaction: StoreTransaction, offering: String?) {
         let key = transaction.jws
+        unsent.insert(key)
         guard retries[key] == nil else { return }
         retries[key] = Task {
             for delay in Self.retryDelays {
@@ -332,8 +368,14 @@ actor Engine {
         (error as? TinkerError)?.apiCode.map(permanentlyInvalid.contains) == true
     }
 
+    private static func isRefused(_ error: Error) -> Bool {
+        guard !isPermanent(error), let status = (error as? TinkerError)?.httpStatus else { return isPermanent(error) }
+        return (400..<500).contains(status) && status != 408 && status != 429
+    }
+
     private func finish(_ transaction: StoreTransaction) async {
         retries.removeValue(forKey: transaction.jws)?.cancel()
+        unsent.remove(transaction.jws)
         parked[transaction.jws] = nil
         await transaction.finish()
     }
@@ -364,7 +406,9 @@ actor Engine {
         let started = identity
         let used = token
         do {
-            return try await api.request(method, path, body: body, headers: headers, token: used, anonymousID: used == nil ? anonymousID : nil)
+            let result: T = try await api.request(method, path, body: body, headers: headers, token: used, anonymousID: used == nil ? anonymousID : nil)
+            if !unsent.isEmpty && path != "client/purchases" { Task { await resync() } }
+            return result
         } catch let error as TinkerError where error.httpStatus == 401 && used != nil && tokenProvider != nil {
             let fresh = try await refreshedToken(replacing: used!)
             guard started == identity else { throw CancellationError() }

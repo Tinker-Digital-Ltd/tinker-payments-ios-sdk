@@ -71,7 +71,28 @@ struct APIClient: Sendable {
         }
         return try Self.decode(
             data, status: response.statusCode, observe: serverClock.observe,
-            retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
+            retryAfter: Self.retryAfterSeconds(response.value(forHTTPHeaderField: "Retry-After")))
+    }
+
+    private static let httpDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter
+    }()
+
+    static func retryAfterSeconds(_ value: String?, now: Date = Date()) -> TimeInterval? {
+        guard let text = value?.trimmingCharacters(in: .whitespaces) else { return nil }
+        let seconds: TimeInterval
+        if text.range(of: #"^\d+(\.\d+)?$"#, options: .regularExpression) != nil {
+            seconds = Double(text) ?? .infinity
+        } else if let date = httpDate.date(from: text) {
+            seconds = date.timeIntervalSince(now)
+        } else {
+            return nil
+        }
+        return seconds.isFinite && seconds >= 0 ? seconds.rounded(.up) : nil
     }
 
     private struct Envelope<T: Decodable>: Decodable {

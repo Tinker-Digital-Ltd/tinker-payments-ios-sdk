@@ -47,7 +47,7 @@ A package the App Store did not return is still listed, with `isAvailable == fal
 
 ### Test store
 
-With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. If the App Store product query itself fails, packages stay unavailable (`isAvailable == false`) instead of becoming test-store packages. Test-store packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
+With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. If the App Store product query itself fails, packages stay unavailable (`isAvailable == false`) instead of becoming test-store packages. A package from the test store can never be bought with a `pk_live_` key. Test-store packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
 
 ### One sheet at a time
 
@@ -69,24 +69,24 @@ do {
 
 `TinkerError`: `notConfigured`, `network`, `api(code:message:status:)` (backend error code, for example `INVALID_STORE_TRANSACTION`), `productUnavailable`, `unverifiedTransaction`, `store`, `loginRequired` (Tinker Pay or the paywall without `logIn`), `useStoreBilling` (the product must be bought with `purchase(_:)`), `walletNotSupported` (Google Pay on iOS).
 
-The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished; the SDK retries after about 5 s, 30 s and 5 min, `restorePurchases()` sends unfinished transactions again, and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter`.
+The transaction is finished only after Tinker accepted it. If sending fails it stays unfinished; the SDK retries after about 5 s, 30 s and 5 min, then again after the next successful API call and when the app returns to the foreground; `restorePurchases()` sends unfinished transactions again, and StoreKit delivers it again on the next launch. Transactions Tinker can never accept (`INVALID_STORE_TRANSACTION`, `BUNDLE_ID_MISMATCH`) are finished and the error is thrown or logged. Other permanent 4xx refusals are not retried and stay unfinished. A purchase refused because it belongs to another customer (`ACCOUNT_TOKEN_MISMATCH`, `TRANSACTION_ALREADY_CLAIMED`, `RECEIPT_ALREADY_IN_USE`) is not retried in the session; it is sent once more after the next `logIn` or `logOut` and at the next launch. `TinkerError.api` carries `requestID` (quote it to support) and `retryAfter` (whole seconds, rounded up; from a seconds or HTTP-date `Retry-After`).
 
 React to changes (renewals, approvals, restores):
 
 ```swift
-for await info in Tinker.shared.customerInfoUpdates { updateUI(info) }
+for await info in Tinker.shared.customerInfoUpdates { updateUI(info) }   // starts with the latest known info
 ```
 
 `customerInfo()` and `entitlement(_:)` fall back to the last known value when offline.
 
 ## Identifying customers
 
-Without any call the customer is anonymous, identified by an ID stored on the device for each public key. Calling `configure` again with the same key and options does nothing. To tie purchases to your own users, get a customer token from your backend and call:
+Without any call the customer is anonymous, identified by an ID stored on the device for each public key. Calling `configure` again with the same key, base URL, log level and merchant ID does nothing; any change rebuilds the SDK. To tie purchases to your own users, get a customer token from your backend and call:
 
 ```swift
 try await Tinker.shared.logIn(customerToken: token)   // merges the anonymous customer; token kept in the Keychain
 try await Tinker.shared.logIn { try await myBackend.fetchCustomerToken() }   // or a provider
-await Tinker.shared.logOut()                           // continues as a new anonymous customer
+try await Tinker.shared.logOut()                     // continues as a new anonymous customer; throws notConfigured before configure
 try await Tinker.shared.setAttributes(["email": "a@b.c"])   // needs logIn
 ```
 
@@ -113,7 +113,7 @@ case .failed(let status): show(status)
 }
 ```
 
-`method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
+Starting a payment retries a 5xx, 408, 429, 202 or network error up to 5 times with the same idempotency key, waiting for `Retry-After` (1 to 30 s); the key is kept until the start succeeds or is refused, so a later `pay` for the same attempt reuses it, and `logIn` or `logOut` drops it. `method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
 
 ### Apple Pay
 

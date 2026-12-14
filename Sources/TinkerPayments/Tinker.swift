@@ -6,7 +6,7 @@ public final class Tinker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var engine: Engine?
-    private let updates = Broadcaster<CustomerInfo>()
+    let updates = Broadcaster<CustomerInfo>()
 
     private var configurationError: String?
     private var options: [String?]?
@@ -24,8 +24,10 @@ public final class Tinker: @unchecked Sendable {
         let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID]
         lock.lock()
         let unchanged = engine != nil && self.options == options
+        let keyChanged = (self.options?.first ?? nil) != publicKey
         lock.unlock()
         if unchanged { return }
+        if keyChanged { updates.reset() }
         guard publicKey.hasPrefix("pk_") else {
             let reason = "The Tinker public key is invalid: it must start with pk_test_ (sandbox) or pk_live_ (live). Copy it from the app's page in the Tinker dashboard."
             Log(level: logLevel).error(reason)
@@ -61,7 +63,7 @@ public final class Tinker: @unchecked Sendable {
         return engine
     }
 
-    /// Emits customer info whenever it changes: after a purchase, a restore, a renewal or a refresh.
+    /// Emits the latest known customer info to a new subscriber, then whenever it changes: after a purchase, a restore, a renewal or a refresh.
     public var customerInfoUpdates: AsyncStream<CustomerInfo> { updates.stream() }
 
     /// Signs in a customer of your own backend. The customer token comes from your server; the anonymous
@@ -78,9 +80,10 @@ public final class Tinker: @unchecked Sendable {
         try await current().logIn(tokenProvider: tokenProvider)
     }
 
-    /// Forgets the signed-in customer and continues as a new anonymous customer.
-    public func logOut() async {
-        await (try? current())?.logOut()
+    /// Forgets the signed-in customer and continues as a new anonymous customer. Throws `notConfigured` before `configure`.
+    public func logOut() async throws {
+        try await current().logOut()
+        updates.reset()
     }
 
     /// Fetches the customer info; offline it returns the last known value.
@@ -159,12 +162,14 @@ public final class Tinker: @unchecked Sendable {
 final class Broadcaster<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuations: [UUID: AsyncStream<Value>.Continuation] = [:]
+    private var latest: Value?
 
     func stream() -> AsyncStream<Value> {
         AsyncStream { continuation in
             let id = UUID()
             lock.lock()
             continuations[id] = continuation
+            if let latest { continuation.yield(latest) }
             lock.unlock()
             continuation.onTermination = { [weak self] _ in
                 self?.lock.lock()
@@ -174,8 +179,11 @@ final class Broadcaster<Value: Sendable>: @unchecked Sendable {
         }
     }
 
+    func reset() { lock.withLock { latest = nil } }
+
     func send(_ value: Value) {
         lock.lock()
+        latest = value
         let all = Array(continuations.values)
         lock.unlock()
         all.forEach { $0.yield(value) }

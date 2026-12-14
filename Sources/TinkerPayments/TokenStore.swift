@@ -33,13 +33,14 @@ struct KeychainTokenStore: TokenStore {
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data, !data.isEmpty else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     func save(_ token: String?) {
         guard let token else {
-            _ = backend.delete(query)
+            let status = backend.delete(query)
+            if status != errSecSuccess && status != errSecItemNotFound { _ = backend.update(query, [kSecValueData as String: Data()]) }
             return
         }
         let value: [String: Any] = [kSecValueData as String: Data(token.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
