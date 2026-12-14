@@ -1,11 +1,16 @@
 import Foundation
 
 /// A way to pay with Tinker Pay.
-public struct PaymentMethod: Decodable, Equatable, Sendable {
-    public struct Field: Decodable, Equatable, Sendable {
+public struct PaymentMethod: Codable, Equatable, Sendable {
+    public struct Field: Codable, Equatable, Sendable {
         /// `email`, `phone`, `name` or `country`: collect it and pass it in `PaymentDetails`.
         public let name: String
         public let required: Bool
+
+        public init(name: String, required: Bool) {
+            self.name = name
+            self.required = required
+        }
     }
 
     /// Value to pay with, for example `checkout`, `card`, `mobile_money` or `bank`.
@@ -15,6 +20,13 @@ public struct PaymentMethod: Decodable, Equatable, Sendable {
     public let fields: [Field]
     /// `redirect` (payment page), `await_customer` (prompt on the customer's phone) or `wallet`.
     public let completes: String
+
+    public init(method: String, name: String, fields: [Field] = [], completes: String) {
+        self.method = method
+        self.name = name
+        self.fields = fields
+        self.completes = completes
+    }
 }
 
 /// What the customer enters for a method's `fields`. Missing values fall back to the customer's saved email and phone.

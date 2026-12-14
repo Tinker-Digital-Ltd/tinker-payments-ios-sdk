@@ -8,7 +8,9 @@ public final class Tinker: @unchecked Sendable {
     private var engine: Engine?
     private let updates = Broadcaster<CustomerInfo>()
 
-    private init() {}
+    private var configurationError: String?
+
+    init() {}
 
     /// Starts the SDK with an anonymous customer and begins listening for App Store transactions.
     /// `baseURL` overrides the API host, for example `http://localhost:8080` for a local backend.
@@ -18,7 +20,14 @@ public final class Tinker: @unchecked Sendable {
 
     func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock()) {
         guard publicKey.hasPrefix("pk_") else {
-            Log(level: logLevel).error("The public key must start with pk_test_ or pk_live_")
+            let reason = "The Tinker public key is invalid: it must start with pk_test_ (sandbox) or pk_live_ (live). Copy it from the app's page in the Tinker dashboard."
+            Log(level: logLevel).error(reason)
+            lock.lock()
+            let previous = self.engine
+            self.engine = nil
+            configurationError = reason
+            lock.unlock()
+            Task { await previous?.stop() }
             return
         }
         let engine = Engine(
@@ -28,6 +37,7 @@ public final class Tinker: @unchecked Sendable {
         lock.lock()
         let previous = self.engine
         self.engine = engine
+        configurationError = nil
         lock.unlock()
         Task {
             await previous?.stop()
@@ -38,7 +48,7 @@ public final class Tinker: @unchecked Sendable {
     private func current() throws -> Engine {
         lock.lock()
         defer { lock.unlock() }
-        guard let engine else { throw TinkerError.notConfigured }
+        guard let engine else { throw TinkerError.notConfigured(reason: configurationError) }
         return engine
     }
 
@@ -75,6 +85,11 @@ public final class Tinker: @unchecked Sendable {
 
     public func isEntitled(_ identifier: String) async throws -> Bool {
         try await entitlement(identifier).isActive
+    }
+
+    /// Finds a package in the last loaded offerings, loading them if needed. Nil when there is no such package.
+    public func package(offering: String, identifier: String) async throws -> Package? {
+        try await current().package(offering: offering, identifier: identifier)
     }
 
     /// Loads the offerings and the App Store products behind them. Packages whose product the App Store

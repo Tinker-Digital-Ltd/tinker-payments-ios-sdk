@@ -31,6 +31,8 @@ let result = try await Tinker.shared.purchase(offerings.current!.packages[0])
 if try await Tinker.shared.isEntitled("pro") { unlock() }
 ```
 
+A key that does not start with `pk_` is logged as an error, and every later call throws `TinkerError.notConfigured` saying the key is invalid.
+
 `pk_test_` keys use the sandbox API, `pk_live_` keys the live API. To use a local backend: `Tinker.configure(publicKey: "pk_test_...", baseURL: URL(string: "http://localhost:8080"))`.
 
 Show the localised price from the App Store product:
@@ -106,6 +108,10 @@ case .failed(let status): show(status)
 `method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
 
 **`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you. Wallet methods (Apple Pay, Google Pay) are not supported yet.
+
+## Wrapping the SDK (Flutter, React Native)
+
+`CustomerInfo`, `EntitlementStatus`, `CustomerOfferings`, `Offering`, `Package`, `TinkerProduct` and `PaymentMethod` encode back to the backend's snake_case JSON with `TinkerJSON.encoder`. A `Package` also encodes `store_price` (the localised App Store price) and `is_available`. Get a package by identifier with `try await Tinker.shared.package(offering:identifier:)` (uses the last loaded offerings, loading them if needed); `PaymentMethod` and `PaymentDetails` have public initialisers.
 
 ## Testing
 

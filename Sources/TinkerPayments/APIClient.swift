@@ -90,12 +90,12 @@ struct APIClient: Sendable {
         let envelope: Envelope<T>?
         if status < 400 {
             do {
-                envelope = try Coding.decoder.decode(Envelope<T>.self, from: data)
+                envelope = try TinkerJSON.decoder.decode(Envelope<T>.self, from: data)
             } catch {
                 throw TinkerError.api(code: "INVALID_RESPONSE", message: "Could not read the Tinker response: \(error)", status: status)
             }
         } else {
-            envelope = try? Coding.decoder.decode(Envelope<T>.self, from: data)
+            envelope = try? TinkerJSON.decoder.decode(Envelope<T>.self, from: data)
         }
         if status >= 400 || envelope?.success == false {
             throw TinkerError.api(
@@ -109,7 +109,8 @@ struct APIClient: Sendable {
     }
 }
 
-enum Coding {
+/// JSON coding the SDK models use. Encode models with `TinkerJSON.encoder` to get the backend's snake_case shape.
+public enum TinkerJSON {
     private static let plain = ISO8601DateFormatter()
     private static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -117,7 +118,7 @@ enum Coding {
         return formatter
     }()
 
-    static var decoder: JSONDecoder {
+    public static var decoder: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
@@ -129,7 +130,7 @@ enum Coding {
         return decoder
     }
 
-    static var encoder: JSONEncoder {
+    public static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()

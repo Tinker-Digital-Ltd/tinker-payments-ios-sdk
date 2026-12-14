@@ -36,6 +36,12 @@ public enum JSONValue: Codable, Equatable, Sendable {
     }
 }
 
+extension KeyedEncodingContainer {
+    mutating func encodeNullable<T: Encodable>(_ value: T?, forKey key: Key) throws {
+        if let value { try encode(value, forKey: key) } else { try encodeNil(forKey: key) }
+    }
+}
+
 /// A customer's access to one entitlement.
 public struct EntitlementStatus: Codable, Equatable, Sendable {
     public let identifier: String
@@ -69,6 +75,23 @@ public struct EntitlementStatus: Codable, Equatable, Sendable {
         case billingIssueDetectedAt = "billing_issue_detected_at"
         case isSandbox = "is_sandbox"
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(identifier, forKey: .identifier)
+        try c.encode(isActive, forKey: .isActive)
+        try c.encode(willRenew, forKey: .willRenew)
+        try c.encode(periodType, forKey: .periodType)
+        try c.encodeNullable(store, forKey: .store)
+        try c.encodeNullable(productIdentifier, forKey: .productIdentifier)
+        try c.encodeNullable(latestPurchaseDate, forKey: .latestPurchaseDate)
+        try c.encodeNullable(originalPurchaseDate, forKey: .originalPurchaseDate)
+        try c.encodeNullable(expirationDate, forKey: .expirationDate)
+        try c.encodeNullable(gracePeriodExpirationDate, forKey: .gracePeriodExpirationDate)
+        try c.encodeNullable(unsubscribeDetectedAt, forKey: .unsubscribeDetectedAt)
+        try c.encodeNullable(billingIssueDetectedAt, forKey: .billingIssueDetectedAt)
+        try c.encode(isSandbox, forKey: .isSandbox)
+    }
 }
 
 /// What a customer has and has bought.
@@ -92,11 +115,22 @@ public struct CustomerInfo: Codable, Equatable, Sendable {
             case store
             case isSandbox = "is_sandbox"
         }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(productIdentifier, forKey: .productIdentifier)
+            try c.encode(purchaseDate, forKey: .purchaseDate)
+            try c.encodeNullable(store, forKey: .store)
+            try c.encode(isSandbox, forKey: .isSandbox)
+        }
     }
 
     public let externalCustomerId: String
     public let aliases: [String]
     public let firstSeen: Date
+    /// Always nil today.
+    public let managementURL: String?
     public let entitlements: Entitlements
     public let activeSubscriptions: [String]
     public let allPurchasedProductIdentifiers: [String]
@@ -110,6 +144,7 @@ public struct CustomerInfo: Codable, Equatable, Sendable {
         case externalCustomerId = "external_customer_id"
         case aliases
         case firstSeen = "first_seen"
+        case managementURL = "management_url"
         case entitlements
         case activeSubscriptions = "active_subscriptions"
         case allPurchasedProductIdentifiers = "all_purchased_product_identifiers"
@@ -117,6 +152,21 @@ public struct CustomerInfo: Codable, Equatable, Sendable {
         case nonSubscriptionTransactions = "non_subscription_transactions"
         case attributes
         case appAccountToken = "app_account_token"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(externalCustomerId, forKey: .externalCustomerId)
+        try c.encode(aliases, forKey: .aliases)
+        try c.encode(firstSeen, forKey: .firstSeen)
+        try c.encodeNullable(managementURL, forKey: .managementURL)
+        try c.encode(entitlements, forKey: .entitlements)
+        try c.encode(activeSubscriptions, forKey: .activeSubscriptions)
+        try c.encode(allPurchasedProductIdentifiers, forKey: .allPurchasedProductIdentifiers)
+        try c.encodeNullable(latestExpirationDate, forKey: .latestExpirationDate)
+        try c.encode(nonSubscriptionTransactions, forKey: .nonSubscriptionTransactions)
+        try c.encode(attributes, forKey: .attributes)
+        try c.encode(appAccountToken.uuidString.lowercased(), forKey: .appAccountToken)
     }
 }
 
@@ -128,18 +178,58 @@ public struct TinkerProduct: Codable, Equatable, Sendable {
     public let name: String
     public let price: Double
     public let currency: String
+    /// For one-time products, how long access lasts (`PT{n}H`, `P{n}D`, `P{n}W`); nil means it never expires.
+    public let accessPeriod: String?
+    /// `consumable` or `non_consumable`, for one-time products.
+    public let productType: String?
     public let storeProductIDs: [String: String]
+    /// Digital goods are bought with the App Store in an app unless the merchant allows Tinker Pay for them.
+    public let digital: Bool
     public let isActive: Bool
+    public let createdAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case id, type, name, price, currency
+        case id, type, name, price, currency, digital
+        case accessPeriod = "access_period"
+        case productType = "product_type"
         case storeProductIDs = "store_product_ids"
         case isActive = "is_active"
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        type = try c.decode(String.self, forKey: .type)
+        name = try c.decode(String.self, forKey: .name)
+        price = try c.decode(Double.self, forKey: .price)
+        currency = try c.decode(String.self, forKey: .currency)
+        accessPeriod = try c.decodeIfPresent(String.self, forKey: .accessPeriod)
+        productType = try c.decodeIfPresent(String.self, forKey: .productType)
+        storeProductIDs = try c.decode([String: String].self, forKey: .storeProductIDs)
+        digital = try c.decodeIfPresent(Bool.self, forKey: .digital) ?? true
+        isActive = try c.decode(Bool.self, forKey: .isActive)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(type, forKey: .type)
+        try c.encode(name, forKey: .name)
+        try c.encode(price, forKey: .price)
+        try c.encode(currency, forKey: .currency)
+        try c.encodeNullable(accessPeriod, forKey: .accessPeriod)
+        try c.encodeIfPresent(productType, forKey: .productType)
+        try c.encode(storeProductIDs, forKey: .storeProductIDs)
+        try c.encode(digital, forKey: .digital)
+        try c.encode(isActive, forKey: .isActive)
+        try c.encode(createdAt, forKey: .createdAt)
     }
 }
 
 /// One thing to sell in an offering.
-public struct Package: Decodable, Sendable {
+public struct Package: Codable, Sendable {
     public let identifier: String
     public let billingPeriod: String?
     public let product: TinkerProduct
@@ -157,9 +247,26 @@ public struct Package: Decodable, Sendable {
         case billingPeriod = "billing_period"
         case product
     }
+
+    private enum EncodingKeys: String, CodingKey {
+        case identifier, product
+        case billingPeriod = "billing_period"
+        case storePrice = "store_price"
+        case isAvailable = "is_available"
+    }
+
+    /// Encodes the backend shape plus `store_price` (the localised App Store price, or null) and `is_available`.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: EncodingKeys.self)
+        try c.encode(identifier, forKey: .identifier)
+        try c.encodeNullable(billingPeriod, forKey: .billingPeriod)
+        try c.encode(product, forKey: .product)
+        try c.encodeNullable(storeProduct?.displayPrice, forKey: .storePrice)
+        try c.encode(isAvailable, forKey: .isAvailable)
+    }
 }
 
-public struct Offering: Decodable, Sendable {
+public struct Offering: Codable, Sendable {
     public let identifier: String
     public let displayName: String
     public let metadata: [String: JSONValue]?
@@ -170,10 +277,18 @@ public struct Offering: Decodable, Sendable {
         case displayName = "display_name"
         case metadata, packages
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(identifier, forKey: .identifier)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encodeNullable(metadata, forKey: .metadata)
+        try c.encode(packages, forKey: .packages)
+    }
 }
 
-public struct CustomerOfferings: Decodable, Sendable {
-    public struct Experiment: Decodable, Equatable, Sendable {
+public struct CustomerOfferings: Codable, Sendable {
+    public struct Experiment: Codable, Equatable, Sendable {
         public let id: String
         public let variant: String
     }
@@ -187,5 +302,12 @@ public struct CustomerOfferings: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case currentOfferingIdentifier = "current_offering_identifier"
         case offerings, experiment
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeNullable(currentOfferingIdentifier, forKey: .currentOfferingIdentifier)
+        try c.encode(offerings, forKey: .offerings)
+        try c.encodeNullable(experiment, forKey: .experiment)
     }
 }

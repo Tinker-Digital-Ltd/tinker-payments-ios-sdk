@@ -21,6 +21,7 @@ actor Engine {
     private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
     private var listener: Task<Void, Never>?
+    private var loadedOfferings: CustomerOfferings?
 
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
@@ -122,14 +123,15 @@ actor Engine {
         for case let id? in result.offerings.flatMap(\.packages).map(\.storeProductID) where !ids.contains(id) {
             ids.append(id)
         }
-        guard !ids.isEmpty else { return result }
+        guard !ids.isEmpty else { loadedOfferings = result; return result }
 
         let products: [Product]
         do {
             products = try await store.products(for: ids)
         } catch {
             log.error("The App Store could not be queried for products: \(error.localizedDescription)")
-            return attach([:], to: result)
+            loadedOfferings = attach([:], to: result)
+            return loadedOfferings!
         }
         let found = Dictionary(products.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         result = attach(found, to: result)
@@ -138,7 +140,16 @@ actor Engine {
             log.error(TinkerError.productUnavailable(productID: package.storeProductID, package: package.identifier).localizedDescription)
         }
         report(found: ids.filter { found[$0] != nil }, missing: missing)
+        loadedOfferings = result
         return result
+    }
+
+    func package(offering: String, identifier: String) async throws -> Package? {
+        func find(in offerings: CustomerOfferings?) -> Package? {
+            offerings?.offerings.first { $0.identifier == offering }?.packages.first { $0.identifier == identifier }
+        }
+        if let package = find(in: loadedOfferings) { return package }
+        return find(in: try await self.offerings())
     }
 
     func purchase(_ package: Package) async throws -> PurchaseResult {
@@ -247,7 +258,7 @@ actor Engine {
 
     func remember(_ info: CustomerInfo) -> CustomerInfo {
         let previous = cachedCustomerInfo()
-        if let data = try? Coding.encoder.encode(info) {
+        if let data = try? TinkerJSON.encoder.encode(info) {
             defaults.set(data, forKey: Self.customerInfoKey + anonymousID)
         }
         if previous != info { publish(info) }
@@ -255,7 +266,7 @@ actor Engine {
     }
 
     private func cachedCustomerInfo() -> CustomerInfo? {
-        defaults.data(forKey: Self.customerInfoKey + anonymousID).flatMap { try? Coding.decoder.decode(CustomerInfo.self, from: $0) }
+        defaults.data(forKey: Self.customerInfoKey + anonymousID).flatMap { try? TinkerJSON.decoder.decode(CustomerInfo.self, from: $0) }
     }
 
     private func cachedEntitlement(_ identifier: String, in info: CustomerInfo) -> EntitlementStatus {

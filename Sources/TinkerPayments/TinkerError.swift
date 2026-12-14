@@ -2,8 +2,8 @@ import Foundation
 
 /// Every error the SDK throws. User cancel and pending purchases are `PurchaseResult` cases, not errors.
 public enum TinkerError: Error, LocalizedError {
-    /// `Tinker.configure(publicKey:)` was not called, or the key is not a `pk_` key.
-    case notConfigured
+    /// `Tinker.configure(publicKey:)` was not called, or the key is invalid; `reason` says which.
+    case notConfigured(reason: String? = nil)
     /// The request did not reach the Tinker backend.
     case network(underlying: Error)
     /// The backend answered with an error. `code` is the backend error code, for example `INVALID_STORE_TRANSACTION`.
@@ -24,8 +24,8 @@ public enum TinkerError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notConfigured:
-            return "Tinker is not configured. Call Tinker.configure(publicKey:) with a pk_test_ or pk_live_ key at app start."
+        case .notConfigured(let reason):
+            return reason ?? "Tinker is not configured. Call Tinker.configure(publicKey:) with a pk_test_ or pk_live_ key at app start."
         case .network(let error):
             return "Could not reach Tinker: \(error.localizedDescription). Check the connection and the base URL."
         case .api(let code, let message, let status, let requestID, _):
