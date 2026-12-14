@@ -257,6 +257,7 @@ final class PaymentsTests: XCTestCase {
         transport.stub("POST client/payments", status: 201, fixture: "payment_wallet")
         transport.stub("POST tokens", .json(200, Data(#"{"id":"tok_1"}"#.utf8)))
         transport.stub("POST payment_methods", .json(200, Data(#"{"id":"pm_1"}"#.utf8)))
+        transport.stub("GET payment_intents/pi_3Abc", .json(200, Data(#"{"id":"pi_3Abc","status":"requires_payment_method"}"#.utf8)))
         transport.stub("POST payment_intents/pi_3Abc/confirm", .json(200, Data(#"{"id":"pi_3Abc","status":"\#(intentStatus)"}"#.utf8)))
     }
 

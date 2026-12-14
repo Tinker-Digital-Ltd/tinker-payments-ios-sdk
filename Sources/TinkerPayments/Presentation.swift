@@ -1,6 +1,25 @@
 import Foundation
 import StoreKit
 
+@MainActor final class SheetSlot {
+    private var onClose: (@Sendable () -> Void)?
+    var isBusy: Bool { onClose != nil }
+
+    func take(_ onClose: @escaping @Sendable () -> Void) -> Bool {
+        guard self.onClose == nil else { return false }
+        self.onClose = onClose
+        return true
+    }
+
+    func release() {
+        let pending = onClose
+        onClose = nil
+        pending?()
+    }
+
+    func discard() { onClose = nil }
+}
+
 #if canImport(UIKit)
 import SafariServices
 import UIKit
@@ -12,40 +31,54 @@ import UIKit
     return top
 }
 
-final class LiveSheet: NSObject, PaymentSheet, SFSafariViewControllerDelegate, @unchecked Sendable {
-    @MainActor private var controller: SFSafariViewController?
-    @MainActor private var onClose: (@Sendable () -> Void)?
+final class SafariController: SFSafariViewController {
+    var onGone: (@MainActor () -> Void)?
 
-    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) {
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent || presentingViewController == nil { onGone?() }
+    }
+}
+
+final class LiveSheet: NSObject, PaymentSheet, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate, @unchecked Sendable {
+    @MainActor private var controller: SafariController?
+    @MainActor private let slot = SheetSlot()
+
+    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) throws {
+        guard slot.take(onClose) else { throw TinkerError.presentationInProgress }
         guard let top = topViewController() else {
-            onClose()
+            slot.release()
             return
         }
-        let controller = SFSafariViewController(url: url)
+        let controller = SafariController(url: url)
         controller.delegate = self
+        controller.onGone = { [weak self] in self?.closed() }
         self.controller = controller
-        self.onClose = onClose
         top.present(controller, animated: true)
+        controller.presentationController?.delegate = self
     }
 
     @MainActor func dismiss() {
-        onClose = nil
+        slot.discard()
+        controller?.onGone = nil
         controller?.dismiss(animated: true)
         controller = nil
     }
 
-    @MainActor func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        let close = onClose
-        onClose = nil
-        self.controller = nil
-        close?()
+    @MainActor private func closed() {
+        controller = nil
+        slot.release()
     }
+
+    @MainActor func safariViewControllerDidFinish(_ controller: SFSafariViewController) { closed() }
+
+    @MainActor func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
 }
 #else
 import AppKit
 
 struct LiveSheet: PaymentSheet {
-    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) { NSWorkspace.shared.open(url) }
+    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) throws { NSWorkspace.shared.open(url) }
     @MainActor func dismiss() {}
 }
 #endif

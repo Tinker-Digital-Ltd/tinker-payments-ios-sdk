@@ -20,14 +20,19 @@ extension Package {
     }
 }
 
+func awaitOnce<T: Sendable>(_ body: (@escaping @Sendable (T) -> Void) -> Void) async -> T {
+    await withCheckedContinuation { continuation in
+        let once = ClosedFlag()
+        body { value in if once.claim() { continuation.resume(returning: value) } }
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 
 struct LiveTestStorePrompt: TestStorePrompt {
     func ask(_ package: Package) async -> TestStoreChoice {
-        await withCheckedContinuation { continuation in
-            let resumed = ClosedFlag()
-            let resume: @Sendable (TestStoreChoice) -> Void = { if resumed.claim() { continuation.resume(returning: $0) } }
+        await awaitOnce { resume in
             Task { @MainActor in
                 guard let top = topViewController() else { return resume(.cancel) }
                 let alert = UIAlertController(title: "Test purchase", message: package.testStoreMessage, preferredStyle: .alert)
@@ -35,6 +40,8 @@ struct LiveTestStorePrompt: TestStorePrompt {
                     alert.addAction(UIAlertAction(title: title, style: style) { _ in resume(choice) })
                 }
                 top.present(alert, animated: true) { if alert.presentingViewController == nil { resume(.cancel) } }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if alert.presentingViewController == nil { resume(.cancel) }
             }
         }
     }

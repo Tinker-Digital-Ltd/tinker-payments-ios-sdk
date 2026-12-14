@@ -15,10 +15,18 @@ enum SDKInfo {
     static let version = "0.2.0"
 }
 
+final class ServerClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var newest = Date.distantPast
+    var latest: Date { lock.withLock { newest } }
+    func observe(_ date: Date) { lock.withLock { newest = max(newest, date) } }
+}
+
 struct APIClient: Sendable {
     let publicKey: String
     let baseURL: String
     let transport: HTTPTransport
+    let serverClock = ServerClock()
 
     init(publicKey: String, baseURL: URL?, transport: HTTPTransport = URLSession.shared) {
         self.publicKey = publicKey
@@ -62,7 +70,7 @@ struct APIClient: Sendable {
             throw TinkerError.network(underlying: error)
         }
         return try Self.decode(
-            data, status: response.statusCode,
+            data, status: response.statusCode, observe: serverClock.observe,
             retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
     }
 
@@ -79,10 +87,17 @@ struct APIClient: Sendable {
 
     private struct Meta: Decodable {
         let requestID: String?
-        enum CodingKeys: String, CodingKey { case requestID = "request_id" }
+        let timestamp: Date?
+        enum CodingKeys: String, CodingKey { case requestID = "request_id", timestamp }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            requestID = try? c.decodeIfPresent(String.self, forKey: .requestID)
+            timestamp = try? c.decodeIfPresent(Date.self, forKey: .timestamp)
+        }
     }
 
-    static func decode<T: Decodable>(_ data: Data, status: Int, retryAfter: TimeInterval? = nil) throws -> T {
+    static func decode<T: Decodable>(_ data: Data, status: Int, observe: ((Date) -> Void)? = nil, retryAfter: TimeInterval? = nil) throws -> T {
         if status == 202 {
             throw TinkerError.api(code: "REQUEST_IN_PROGRESS", message: "Tinker is still processing this request", status: 202, retryAfter: retryAfter)
         }
@@ -96,6 +111,7 @@ struct APIClient: Sendable {
         } else {
             envelope = try? TinkerJSON.decoder.decode(Envelope<T>.self, from: data)
         }
+        if let timestamp = envelope?.meta?.timestamp { observe?(timestamp) }
         if status >= 400 || envelope?.success == false {
             throw TinkerError.api(
                 code: envelope?.error?.code, message: envelope?.error?.message ?? "Unknown error", status: status,

@@ -56,7 +56,7 @@ public enum PaymentResult: Sendable {
 }
 
 protocol PaymentSheet: Sendable {
-    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void)
+    @MainActor func present(_ url: URL, onClose: @escaping @Sendable () -> Void) throws
     @MainActor func dismiss()
 }
 
@@ -162,8 +162,17 @@ extension Engine {
         ].compactMap { name, value in value.map { URLQueryItem(name: name, value: Self.pathComponent($0)) } }
         let url = components.url!
         let sheet = sheet
-        await withCheckedContinuation { continuation in
-            Task { @MainActor in sheet.present(url, onClose: { continuation.resume() }) }
+        try await exclusivelyPresenting {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let once = ClosedFlag()
+                Task { @MainActor in
+                    do {
+                        try sheet.present(url, onClose: { if once.claim() { continuation.resume() } })
+                    } catch {
+                        if once.claim() { continuation.resume(throwing: error) }
+                    }
+                }
+            }
         }
         return try await customerInfo()
     }
@@ -187,17 +196,29 @@ extension Engine {
         return try await follow(try await start(body))
     }
 
+    func exclusivelyPresenting<T>(_ body: () async throws -> T) async throws -> T {
+        guard !presenting else { throw TinkerError.presentationInProgress }
+        presenting = true
+        defer { presenting = false }
+        return try await body()
+    }
+
     private func start(_ body: [String: Any]) async throws -> ClientPayment {
-        let key = UUID().uuidString
+        let fingerprint = String(decoding: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), as: UTF8.self)
+        let key = startKeys[fingerprint] ?? UUID().uuidString
+        startKeys[fingerprint] = key
         for attempt in 1...5 {
             do {
-                return try await send("POST", "client/payments", body: body, headers: ["Idempotency-Key": key])
+                let payment: ClientPayment = try await send("POST", "client/payments", body: body, headers: ["Idempotency-Key": key])
+                startKeys[fingerprint] = nil
+                return payment
             } catch let error as TinkerError {
-                if error.apiCode == "USE_STORE_BILLING" { throw TinkerError.useStoreBilling }
-                var retryable = error.httpStatus == 202 || error.httpStatus == 503
+                var retryable = [202, 408, 429].contains(error.httpStatus) || (error.httpStatus ?? 0) >= 500
                 var wait: TimeInterval = 1
                 if case .network = error { retryable = true }
                 if case .api(_, _, _, _, let retryAfter?) = error { wait = min(max(1, retryAfter), 30) }
+                if !retryable { startKeys[fingerprint] = nil }
+                if error.apiCode == "USE_STORE_BILLING" { throw TinkerError.useStoreBilling }
                 guard retryable, attempt < 5 else { throw error }
                 try await clock.sleep(wait)
             }
@@ -214,17 +235,19 @@ extension Engine {
             guard let url = payment.nextAction?.url.flatMap(URL.init(string:)) else {
                 throw TinkerError.api(code: "INVALID_RESPONSE", message: "The payment has no page to open", status: 200)
             }
-            let closed = ClosedFlag()
-            await sheet.present(url, onClose: { closed.set() })
-            let result: PaymentResult?
-            do {
-                result = try await watch(timeout: Self.redirectTimeout, closed: closed, check: check)
-            } catch {
+            return try await exclusivelyPresenting {
+                let closed = ClosedFlag()
+                try await sheet.present(url, onClose: { closed.set() })
+                let result: PaymentResult?
+                do {
+                    result = try await watch(timeout: Self.redirectTimeout, closed: closed, check: check)
+                } catch {
+                    await sheet.dismiss()
+                    throw error
+                }
                 await sheet.dismiss()
-                throw error
+                return result ?? (closed.isSet ? .cancelled : .pending(paymentID: payment.id))
             }
-            await sheet.dismiss()
-            return result ?? (closed.isSet ? .cancelled : .pending(paymentID: payment.id))
         case "await_customer":
             let result = try await watch(timeout: Self.awaitCustomerTimeout, closed: ClosedFlag(), check: check)
             return result ?? .pending(paymentID: payment.id)
@@ -246,7 +269,7 @@ extension Engine {
             label: action.merchantName ?? info?["CFBundleDisplayName"] as? String ?? info?["CFBundleName"] as? String ?? "Total",
             amount: amount, currency: currency, country: action.country ?? Locale.current.regionCode ?? "US")
         let api = api, log = log
-        let outcome = try await applePay.authorize(request) { token in
+        let outcome = try await exclusivelyPresenting { try await applePay.authorize(request) { token in
             do {
                 let paid = try await api.confirmApplePay(token, clientSecret: secret, publishableKey: key)
                 if !paid { log.error("Apple Pay was not completed: the card needs further authentication, which is not supported yet") }
@@ -255,7 +278,7 @@ extension Engine {
                 log.error("Apple Pay could not be confirmed: \(error.localizedDescription)")
                 return false
             }
-        }
+        } }
         switch outcome {
         case .cancelled: return .cancelled
         case .failed: return .failed(status: "failed")

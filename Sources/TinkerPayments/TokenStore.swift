@@ -6,8 +6,21 @@ protocol TokenStore: Sendable {
     func save(_ token: String?)
 }
 
+protocol KeychainBackend: Sendable {
+    func update(_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus
+    func add(_ item: [String: Any]) -> OSStatus
+    func delete(_ query: [String: Any]) -> OSStatus
+}
+
+struct SecItemBackend: KeychainBackend {
+    func update(_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
+    func add(_ item: [String: Any]) -> OSStatus { SecItemAdd(item as CFDictionary, nil) }
+    func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
+}
+
 struct KeychainTokenStore: TokenStore {
     let account: String
+    var backend: KeychainBackend = SecItemBackend()
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -25,11 +38,12 @@ struct KeychainTokenStore: TokenStore {
     }
 
     func save(_ token: String?) {
-        SecItemDelete(query as CFDictionary)
-        guard let token else { return }
-        var item = query
-        item[kSecValueData as String] = Data(token.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(item as CFDictionary, nil)
+        guard let token else {
+            _ = backend.delete(query)
+            return
+        }
+        let value: [String: Any] = [kSecValueData as String: Data(token.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+        guard backend.update(query, value) == errSecItemNotFound else { return }
+        _ = backend.add(query.merging(value) { $1 })
     }
 }

@@ -49,6 +49,10 @@ public enum TinkerError: Error, LocalizedError {
         }
     }
 
+    static var presentationInProgress: TinkerError {
+        .api(code: "PRESENTATION_IN_PROGRESS", message: "Another Tinker sheet is already showing. Wait for it to close before opening another.", status: 0)
+    }
+
     var apiCode: String? {
         if case .api(let code, _, _, _, _) = self { return code }
         return nil

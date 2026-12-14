@@ -47,7 +47,11 @@ A package the App Store did not return is still listed, with `isAvailable == fal
 
 ### Test store
 
-With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. A failed App Store product query also makes every package a test-store package. Such packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
+With a `pk_test_` key, a package the App Store has no product for is bought in Tinker's test store: `purchase(_:)` shows a "Test purchase" alert (Purchase, Fail, Cancel) and no money moves. No App Store Connect setup needed, so the quick start works in a simulator. If the App Store product query itself fails, packages stay unavailable (`isAvailable == false`) instead of becoming test-store packages. Test-store packages report `isAvailable == true`; show `package.product.price` and `package.product.currency` instead of `storeProduct`. Sandbox only: a `pk_live_` key never uses it.
+
+### One sheet at a time
+
+Payment pages, the paywall and the Apple Pay sheet share one slot. Starting another while one is showing throws `TinkerError.api` with code `PRESENTATION_IN_PROGRESS`; wait for the first call to return. A sheet closed by the customer, by swiping it away or by the system ends its call.
 
 ## Handling results and errors
 

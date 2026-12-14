@@ -7,6 +7,7 @@ actor Engine {
     private static let legacyAnonymousIDKey = "com.tinkerpayments.anonymous_id"
     private static let retryDelays: [TimeInterval] = [5, 30, 300]
     private static let customerInfoKey = "com.tinkerpayments.customer_info."
+    private static let serverTimeKey = "com.tinkerpayments.server_time."
 
     let api: APIClient
     private let store: StoreKitClient
@@ -33,6 +34,14 @@ actor Engine {
         set { loadedToken = newValue }
     }
     private var refreshing: Task<String, Error>?
+    private var parked: [String: Parked] = [:]
+    var startKeys: [String: String] = [:]
+    var presenting = false
+
+    private struct Parked {
+        let transaction: StoreTransaction
+        let offering: String?
+    }
     private var stopped = false
     private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
@@ -117,11 +126,14 @@ actor Engine {
         identity += 1
         loadedOfferings = nil
         tokens.save(customerToken)
-        return remember(info)
+        let remembered = remember(info)
+        identityChanged()
+        return remembered
     }
 
     func logOut() {
         defaults.removeObject(forKey: Self.customerInfoKey + anonymousID)
+        defaults.removeObject(forKey: Self.serverTimeKey + anonymousID)
         token = nil
         tokenProvider = nil
         tokens.save(nil)
@@ -130,6 +142,15 @@ actor Engine {
         cancelRetries()
         anonymousID = Self.newAnonymousID()
         defaults.set(anonymousID, forKey: anonymousIDKey)
+        identityChanged()
+    }
+
+    private func identityChanged() {
+        startKeys = [:]
+        let items = parked.values
+        parked = [:]
+        guard !items.isEmpty else { return }
+        Task { for item in items { _ = await sync(item.transaction, offering: item.offering) } }
     }
 
     func customerInfo() async throws -> CustomerInfo {
@@ -218,7 +239,11 @@ actor Engine {
             do {
                 info = try await post(transaction, offering: package.offeringIdentifier)
             } catch {
-                if !Self.isPermanent(error) { retryLater(transaction, offering: package.offeringIdentifier) }
+                if Self.isIdentityBound(error) {
+                    parked[transaction.jws] = Parked(transaction: transaction, offering: package.offeringIdentifier)
+                } else if !Self.isPermanent(error) {
+                    retryLater(transaction, offering: package.offeringIdentifier)
+                }
                 throw error
             }
             await finish(transaction)
@@ -260,18 +285,25 @@ actor Engine {
             log.error("Ignoring a transaction update StoreKit could not verify")
             return
         }
-        if await sync(transaction, offering: nil) { return }
-        retryLater(transaction, offering: nil)
+        if await sync(transaction, offering: nil) == .retry { retryLater(transaction, offering: nil) }
     }
 
-    private func sync(_ transaction: StoreTransaction, offering: String?) async -> Bool {
+    private enum SyncResult { case done, retry, parked }
+
+    private func sync(_ transaction: StoreTransaction, offering: String?) async -> SyncResult {
         do {
             _ = try await post(transaction, offering: offering)
             await finish(transaction)
-            return true
+            return .done
         } catch {
+            if Self.isPermanent(error) { return .done }
+            if Self.isIdentityBound(error) {
+                log.error("A transaction belongs to another customer; it is sent again after the next sign-in or launch: \(error.localizedDescription)")
+                parked[transaction.jws] = Parked(transaction: transaction, offering: offering)
+                return .parked
+            }
             log.error("Could not send a transaction to Tinker; it is retried: \(error.localizedDescription)")
-            return Self.isPermanent(error)
+            return .retry
         }
     }
 
@@ -282,7 +314,7 @@ actor Engine {
             for delay in Self.retryDelays {
                 do { try await clock.sleep(delay) } catch { return }
                 if Task.isCancelled { break }
-                if await sync(transaction, offering: offering) { break }
+                if await sync(transaction, offering: offering) != .retry { break }
             }
             if !Task.isCancelled { retries[key] = nil }
         }
@@ -290,12 +322,19 @@ actor Engine {
 
     private static let permanentlyInvalid: Set<String> = ["INVALID_STORE_TRANSACTION", "BUNDLE_ID_MISMATCH"]
 
+    private static let identityBound: Set<String> = ["ACCOUNT_TOKEN_MISMATCH", "TRANSACTION_ALREADY_CLAIMED", "RECEIPT_ALREADY_IN_USE"]
+
+    private static func isIdentityBound(_ error: Error) -> Bool {
+        (error as? TinkerError)?.apiCode.map(identityBound.contains) == true
+    }
+
     private static func isPermanent(_ error: Error) -> Bool {
         (error as? TinkerError)?.apiCode.map(permanentlyInvalid.contains) == true
     }
 
     private func finish(_ transaction: StoreTransaction) async {
         retries.removeValue(forKey: transaction.jws)?.cancel()
+        parked[transaction.jws] = nil
         await transaction.finish()
     }
 
@@ -386,6 +425,8 @@ actor Engine {
         if let data = try? TinkerJSON.encoder.encode(info) {
             defaults.set(data, forKey: Self.customerInfoKey + anonymousID)
         }
+        let seen = api.serverClock.latest
+        if seen > .distantPast { defaults.set(max(serverTimeFloor(), seen).timeIntervalSince1970, forKey: Self.serverTimeKey + anonymousID) }
         if previous != info { publish(info) }
         return info
     }
@@ -394,10 +435,17 @@ actor Engine {
         defaults.data(forKey: Self.customerInfoKey + anonymousID).flatMap { try? TinkerJSON.decoder.decode(CustomerInfo.self, from: $0) }
     }
 
+    private func serverTimeFloor() -> Date {
+        let seconds = defaults.double(forKey: Self.serverTimeKey + anonymousID)
+        return seconds > 0 ? Date(timeIntervalSince1970: seconds) : .distantPast
+    }
+
     private func cachedEntitlement(_ identifier: String, in info: CustomerInfo) -> EntitlementStatus {
         guard let status = info.entitlements.all[identifier] else { return Self.inactive(identifier) }
+        let current = max(now(), serverTimeFloor())
+        defaults.set(current.timeIntervalSince1970, forKey: Self.serverTimeKey + anonymousID)
         let end = [status.expirationDate, status.gracePeriodExpirationDate].compactMap { $0 }.max()
-        let stillActive = status.isActive && end.map { $0 > now() } != false
+        let stillActive = status.isActive && end.map { $0 > current } != false
         return stillActive ? status : Self.inactive(identifier, from: status)
     }
 
