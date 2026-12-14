@@ -79,7 +79,7 @@ final class ModelShapeTests: XCTestCase {
         transport.stub("POST client/store_products", fixture: "store_products")
         let offerings = try await makeEngine(transport, FakeStore()).offerings()
         let json = try JSONSerialization.jsonObject(with: try TinkerJSON.encoder.encode(offerings.current!.packages[0])) as! [String: Any]
-        XCTAssertEqual(Set(json.keys), ["identifier", "billing_period", "product", "store_price", "is_available"])
+        XCTAssertEqual(Set(json.keys), ["identifier", "billing_period", "product", "store_price", "is_available", "offering_identifier"])
         XCTAssertTrue(json["store_price"] is NSNull)
         XCTAssertEqual(json["is_available"] as? Bool, false)
         let product = json["product"] as! [String: Any]

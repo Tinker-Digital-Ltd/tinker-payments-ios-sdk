@@ -261,9 +261,10 @@ public struct Package: Codable, Sendable {
         case billingPeriod = "billing_period"
         case storePrice = "store_price"
         case isAvailable = "is_available"
+        case offeringIdentifier = "offering_identifier"
     }
 
-    /// Encodes the backend shape plus `store_price` (`displayPrice`, or null) and `is_available`.
+    /// Encodes the backend shape plus `offering_identifier`, `store_price` (`displayPrice`, or null) and `is_available`.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: EncodingKeys.self)
         try c.encode(identifier, forKey: .identifier)
@@ -271,6 +272,7 @@ public struct Package: Codable, Sendable {
         try c.encode(product, forKey: .product)
         try c.encodeNullable(displayPrice, forKey: .storePrice)
         try c.encode(isAvailable, forKey: .isAvailable)
+        try c.encode(offeringIdentifier, forKey: .offeringIdentifier)
     }
 }
 
