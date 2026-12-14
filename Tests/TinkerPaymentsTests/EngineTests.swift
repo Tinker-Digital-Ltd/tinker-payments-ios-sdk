@@ -408,7 +408,8 @@ final class TestStoreTests: XCTestCase {
         let package = try await loadPackage("monthly", engine: engine(), transport: transport)
         XCTAssertTrue(package.isTestStore)
         XCTAssertTrue(package.isAvailable)
-        XCTAssertEqual(package.product.price, 9.99)
+        XCTAssertEqual(package.price, 9.99)
+        XCTAssertTrue(package.testStoreMessage.replacingOccurrences(of: ",", with: ".").contains("9.99"))
         XCTAssertTrue(package.testStoreMessage.contains("Pro monthly"))
         XCTAssertTrue(package.testStoreMessage.contains("monthly"))
     }
@@ -443,10 +444,26 @@ final class TestStoreTests: XCTestCase {
         XCTAssertTrue(info.entitlements.active.keys.contains("pro_plus"))
         let body = transport.body(of: transport.requests(to: "POST client/purchases")[0])
         XCTAssertEqual(body["store"] as? String, "TEST_STORE")
-        XCTAssertEqual(body["product_id"] as? String, package.product.id)
+        XCTAssertEqual(body["offering"] as? String, "default")
+        XCTAssertEqual(body["package"] as? String, "monthly")
         XCTAssertEqual(body["presented_offering_id"] as? String, "default")
+        XCTAssertNil(body["product_id"])
         XCTAssertNil(body["signed_transaction"])
         XCTAssertTrue(store.purchased.isEmpty)
+    }
+
+    func testWithoutOfferingSendsProductIDAndFallsBackToProductPrice() async throws {
+        let engine = engine()
+        var package = try await loadPackage("annual", engine: engine, transport: transport)
+        package.offeringIdentifier = ""
+        package.price = nil
+        package.currency = nil
+        XCTAssertTrue(package.testStoreMessage.replacingOccurrences(of: ",", with: ".").contains("79.99"))
+        prompt.choice = .purchase
+        _ = try await engine.purchase(package)
+        let body = transport.body(of: transport.requests(to: "POST client/purchases")[0])
+        XCTAssertEqual(body["product_id"] as? String, package.product.id)
+        XCTAssertNil(body["offering"])
     }
 
     func testFailThrowsStoreError() async throws {

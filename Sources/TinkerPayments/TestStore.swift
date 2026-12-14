@@ -14,7 +14,7 @@ struct TestStoreFailure: LocalizedError {
 
 extension Package {
     var testStoreMessage: String {
-        let price = product.price.formatted(.currency(code: product.currency))
+        let price = (price ?? product.price).formatted(.currency(code: currency ?? product.currency))
         let period = billingPeriod.map { " (\($0))" } ?? ""
         return "\(product.name) for \(price)\(period).\nThis is Tinker's test store: no money moves."
     }

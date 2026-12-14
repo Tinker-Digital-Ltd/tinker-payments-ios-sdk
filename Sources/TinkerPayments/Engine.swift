@@ -189,8 +189,14 @@ actor Engine {
         case .fail:
             throw TinkerError.store(underlying: TestStoreFailure())
         case .purchase:
-            var body: [String: Any] = ["store": "TEST_STORE", "product_id": package.product.id]
-            if !package.offeringIdentifier.isEmpty { body["presented_offering_id"] = package.offeringIdentifier }
+            var body: [String: Any] = ["store": "TEST_STORE"]
+            if package.offeringIdentifier.isEmpty {
+                body["product_id"] = package.product.id
+            } else {
+                body["offering"] = package.offeringIdentifier
+                body["package"] = package.identifier
+                body["presented_offering_id"] = package.offeringIdentifier
+            }
             return .success(remember(try await send("POST", "client/purchases", body: body)))
         }
     }

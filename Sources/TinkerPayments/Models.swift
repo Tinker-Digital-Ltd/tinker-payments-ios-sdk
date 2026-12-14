@@ -233,6 +233,8 @@ public struct Package: Codable, Sendable {
     public let identifier: String
     public let billingPeriod: String?
     public let product: TinkerProduct
+    var price: Double?
+    var currency: String?
     /// Identifier of the offering this package belongs to.
     public internal(set) var offeringIdentifier = ""
     /// The App Store product, with the localised price. Nil when the App Store did not return it.
@@ -247,7 +249,7 @@ public struct Package: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case identifier
         case billingPeriod = "billing_period"
-        case product
+        case product, price, currency
     }
 
     private enum EncodingKeys: String, CodingKey {
