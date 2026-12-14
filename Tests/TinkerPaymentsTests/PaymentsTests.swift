@@ -6,6 +6,7 @@ final class PaymentsTests: XCTestCase {
     private var store: FakeStore!
     private var sheet: FakeSheet!
     private var clock: FakeClock!
+    private var applePay: FakeApplePay!
     private let paymentID = "4ec953c1-887c-5859-9877-a4d023f920e3"
     private let checkout = decodeMethod(#"{"method":"checkout","name":"Pay online","fields":[{"name":"email","required":true}],"completes":"redirect"}"#)
     private let mobile = decodeMethod(#"{"method":"mobile_money","name":"Mobile money","fields":[{"name":"phone","required":true}],"completes":"await_customer"}"#)
@@ -15,13 +16,16 @@ final class PaymentsTests: XCTestCase {
         store = FakeStore()
         sheet = FakeSheet()
         clock = FakeClock()
+        applePay = FakeApplePay()
         transport.stub("GET client/customer", fixture: "customer")
         transport.stub("POST client/payments", status: 201, fixture: "payment_redirect")
         transport.stub("GET client/payments/\(paymentID)", fixture: "payment_pending")
     }
 
-    private func engine(signedIn: Bool = true) -> Engine {
-        makeEngine(transport, store, tokens: InMemoryTokenStore(signedIn ? "tok" : nil), sheet: sheet, clock: clock)
+    private func engine(signedIn: Bool = true, merchantID: String? = nil) -> Engine {
+        makeEngine(
+            transport, store, tokens: InMemoryTokenStore(signedIn ? "tok" : nil), sheet: sheet, clock: clock,
+            applePay: applePay, applePayMerchantID: merchantID)
     }
 
     private func json(_ name: String, _ status: Int = 200) -> StubResponse { .json(status, fixture(name)) }
@@ -227,8 +231,74 @@ final class PaymentsTests: XCTestCase {
         let query = transport.requests(to: "GET client/payment_methods")[0].url!.query
         XCTAssertEqual(query, "currency=USD&country=KE")
 
-        let wallet = decodeMethod(#"{"method":"apple_pay","name":"Apple Pay","fields":[],"completes":"wallet"}"#)
-        do { _ = try await engine().pay(body: ["product_id": "p1"], method: wallet, details: .init()); XCTFail() } catch TinkerError.walletNotSupported {}
+        let google = decodeMethod(#"{"method":"google_pay","name":"Google Pay","fields":[],"completes":"wallet"}"#)
+        do { _ = try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: google, details: .init()); XCTFail() } catch TinkerError.walletNotSupported {}
+    }
+
+    func testApplePayListedOnlyWithMerchantIDAndCapableDevice() async throws {
+        transport.stub("GET client/payment_methods", fixture: "payment_methods_usd")
+        let listed = try await engine(merchantID: "merchant.test").paymentMethods(currency: nil, country: nil)
+        XCTAssertEqual(listed.map(\.method), ["checkout", "apple_pay", "bnpl"])
+        applePay.available = false
+        let unavailable = try await engine(merchantID: "merchant.test").paymentMethods(currency: nil, country: nil)
+        XCTAssertEqual(unavailable.map(\.method), ["checkout", "bnpl"])
+    }
+
+    func testApplePayWithoutMerchantIDExplainsWhatToSet() async throws {
+        do { _ = try await engine().pay(body: ["product_id": "p1"], method: applePayMethod, details: .init()); XCTFail() } catch let error as TinkerError {
+            XCTAssertTrue(error.localizedDescription.contains("applePayMerchantID"))
+        }
+        XCTAssertTrue(transport.requests(to: "POST client/payments").isEmpty)
+    }
+
+    private let applePayMethod = decodeMethod(#"{"method":"apple_pay","name":"Apple Pay","fields":[],"completes":"wallet"}"#)
+
+    private func stubStripe(intentStatus: String = "succeeded") {
+        transport.stub("POST client/payments", status: 201, fixture: "payment_wallet")
+        transport.stub("POST tokens", .json(200, Data(#"{"id":"tok_1"}"#.utf8)))
+        transport.stub("POST payment_methods", .json(200, Data(#"{"id":"pm_1"}"#.utf8)))
+        transport.stub("POST payment_intents/pi_3Abc/confirm", .json(200, Data(#"{"id":"pi_3Abc","status":"\#(intentStatus)"}"#.utf8)))
+    }
+
+    func testApplePaySuccess() async throws {
+        grantAfterBefore()
+        stubStripe()
+        transport.stub("GET client/payments/\(paymentID)", fixture: "payment_success")
+        assertSuccess(try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: applePayMethod, details: .init()))
+        let request = applePay.requests[0]
+        XCTAssertEqual([request.merchantID, request.label, request.currency, request.country], ["merchant.test", "Acme", "USD", "DE"])
+        XCTAssertEqual(request.amount, 25)
+        XCTAssertEqual(applePay.completedWith, true)
+        let token = String(data: transport.requests(to: "POST tokens")[0].httpBody!, encoding: .utf8)!
+        XCTAssertTrue(token.contains("pk_token_transaction_id=tx1") && token.contains("pk_token_payment_network=Visa"))
+        XCTAssertEqual(transport.requests(to: "POST tokens")[0].value(forHTTPHeaderField: "Authorization"), "Bearer pk_test_stripe")
+        let confirm = String(data: transport.requests(to: "POST payment_intents/pi_3Abc/confirm")[0].httpBody!, encoding: .utf8)!
+        XCTAssertEqual(confirm, "client_secret=pi_3Abc_secret_xyz&payment_method=pm_1")
+        XCTAssertEqual(transport.body(of: transport.requests(to: "POST client/payments")[0])["method"] as? String, "apple_pay")
+    }
+
+    func testApplePayCancelled() async throws {
+        stubStripe()
+        applePay.cancels = true
+        let result = try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: applePayMethod, details: .init())
+        guard case .cancelled = result else { return XCTFail("expected cancelled, got \(result)") }
+        XCTAssertTrue(transport.requests(to: "POST tokens").isEmpty)
+    }
+
+    func testApplePayConfirmFailure() async throws {
+        stubStripe()
+        transport.stub("POST payment_methods", .json(402, Data(#"{"error":{"code":"card_declined","message":"Declined"}}"#.utf8)))
+        let result = try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: applePayMethod, details: .init())
+        guard case .failed = result else { return XCTFail("expected failed, got \(result)") }
+        XCTAssertEqual(applePay.completedWith, false)
+        XCTAssertTrue(transport.requests(to: "POST payment_intents/pi_3Abc/confirm").isEmpty)
+    }
+
+    func testApplePayRequiresActionFails() async throws {
+        stubStripe(intentStatus: "requires_action")
+        let result = try await engine(merchantID: "merchant.test").pay(body: ["product_id": "p1"], method: applePayMethod, details: .init())
+        guard case .failed = result else { return XCTFail("expected failed, got \(result)") }
+        XCTAssertEqual(applePay.completedWith, false)
     }
 
     func testMobileMoneyMethodsDecode() async throws {

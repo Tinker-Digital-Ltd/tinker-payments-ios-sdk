@@ -95,7 +95,7 @@ let info = try await Tinker.shared.restorePurchases()
 For payments through Tinker's own gateways. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`.
 
 ```swift
-let methods = try await Tinker.shared.paymentMethods(currency: "KES", country: "KE")   // wallets are left out
+let methods = try await Tinker.shared.paymentMethods(currency: "KES", country: "KE")   // Apple Pay is listed when applePayMerchantID is set
 let result = try await Tinker.shared.pay(package, method: methods[0], details: .init(phone: "254712345678"))
 switch result {
 case .success(let info): unlock(info)
@@ -107,7 +107,22 @@ case .failed(let status): show(status)
 
 `method.fields` lists what to collect for `PaymentDetails`. Pages open in an in-app Safari sheet that the SDK closes when the payment finishes; mobile-money prompts are watched for about two minutes. Subscriptions are followed like payments (`.pending` then carries the subscription ID); cancel at period end with `cancelSubscription(id:)` (the `paymentID` of the subscription payment). For App Store subscriptions call `showManageSubscriptions()`.
 
-**`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you. Wallet methods (Apple Pay, Google Pay) are not supported yet.
+### Apple Pay
+
+1. In the Apple Developer account create a merchant ID and add the Apple Pay capability for it to the app target in Xcode.
+2. Register the same merchant ID with your Stripe account (Settings > Payment methods > Apple Pay) and upload the certificate Stripe asks for.
+3. Pass it to configure; nothing else is needed, amount, currency, country and label come from the payment:
+
+```swift
+Tinker.configure(publicKey: "pk_test_...", applePayMerchantID: "merchant.com.acme.app")
+let methods = try await Tinker.shared.paymentMethods(currency: "USD", country: "US")   // includes apple_pay on capable devices
+let apple = methods.first { $0.method == "apple_pay" }
+let result = try await Tinker.shared.pay(package, method: apple!)   // shows the Apple Pay sheet; closing it returns .cancelled
+```
+
+Without `applePayMerchantID`, `pay` with Apple Pay throws `TinkerError.notConfigured` naming it.
+
+**`purchase` or `pay`:** App Store rules require `purchase(_:)` for digital goods and services used in the app. Use `pay` for physical goods and services, or digital products only where the merchant allowed it in Purchase rules; otherwise it throws `TinkerError.useStoreBilling`. The SDK never picks between them for you.
 
 ## Wrapping the SDK (Flutter, React Native)
 
@@ -121,7 +136,7 @@ case .failed(let status): show(status)
 
 ## Limits (0.2.0)
 
-- No wallet payment methods (Apple Pay, Google Pay), no paywall UI.
+- No Google Pay (not available on iOS), no paywall UI. Apple Pay cards that need extra authentication (3-D Secure) fail.
 - `setAttributes` needs a signed-in customer.
 - Subscription management, plan changes and promotional offers are not included.
 

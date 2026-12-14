@@ -81,15 +81,28 @@ private struct ClientPayment: Decodable, Sendable {
     struct NextAction: Decodable, Sendable {
         let type: String
         let url: String?
+        let clientSecret: String?
+        let publishableKey: String?
+        let country: String?
+        let merchantName: String?
+
+        enum CodingKeys: String, CodingKey {
+            case type, url, country
+            case clientSecret = "client_secret"
+            case publishableKey = "publishable_key"
+            case merchantName = "merchant_name"
+        }
     }
     let id: String
     let type: String
     let status: String
+    let amount: Decimal?
+    let currency: String?
     let entitlementIDs: [String]
     let nextAction: NextAction?
 
     enum CodingKeys: String, CodingKey {
-        case id, type, status
+        case id, type, status, amount, currency
         case entitlementIDs = "entitlement_ids"
         case nextAction = "next_action"
     }
@@ -118,7 +131,15 @@ extension Engine {
         }
         let query = components.percentEncodedQuery.map { "?" + $0 } ?? ""
         let result: PaymentMethods = try await send("GET", "client/payment_methods" + query)
-        return result.methods.filter { $0.completes != "wallet" }
+        let walletReady = applePayMerchantID != nil && applePay.canMakePayments()
+        return result.methods.filter { $0.completes != "wallet" || ($0.method == "apple_pay" && walletReady) }
+    }
+
+    private func requireMerchantID() throws -> String {
+        guard let applePayMerchantID else {
+            throw TinkerError.notConfigured(reason: "Apple Pay needs your merchant ID. Pass applePayMerchantID: \"merchant.com.yourapp\" to Tinker.configure and enable the Apple Pay capability for it in Xcode.")
+        }
+        return applePayMerchantID
     }
 
     func cancelSubscription(id: String) async throws -> CustomerInfo {
@@ -128,7 +149,10 @@ extension Engine {
 
     func pay(body: [String: Any], method: PaymentMethod, details: PaymentDetails) async throws -> PaymentResult {
         try requireLogin()
-        guard method.completes != "wallet" else { throw TinkerError.walletNotSupported }
+        if method.completes == "wallet" {
+            guard method.method == "apple_pay" else { throw TinkerError.walletNotSupported }
+            _ = try requireMerchantID()
+        }
         var body = body
         body["method"] = method.method
         for (key, value) in [("phone", details.phone), ("email", details.email), ("name", details.name), ("country", details.country)] {
@@ -176,8 +200,38 @@ extension Engine {
         case "await_customer":
             let result = try await watch(timeout: Self.awaitCustomerTimeout, closed: ClosedFlag(), check: check)
             return result ?? .pending(paymentID: payment.id)
+        case "wallet":
+            return try await payWithApplePay(payment, check: check)
         default:
             return try await check() ?? .pending(paymentID: payment.id)
+        }
+    }
+
+    private func payWithApplePay(_ payment: ClientPayment, check: () async throws -> PaymentResult?) async throws -> PaymentResult {
+        guard let action = payment.nextAction, let secret = action.clientSecret, let key = action.publishableKey,
+              let amount = payment.amount, let currency = payment.currency else {
+            throw TinkerError.api(code: "INVALID_RESPONSE", message: "The payment has no wallet details", status: 200)
+        }
+        let info = Bundle.main.infoDictionary
+        let request = ApplePayRequest(
+            merchantID: try requireMerchantID(),
+            label: action.merchantName ?? info?["CFBundleDisplayName"] as? String ?? info?["CFBundleName"] as? String ?? "Total",
+            amount: amount, currency: currency, country: action.country ?? Locale.current.regionCode ?? "US")
+        let api = api, log = log
+        let outcome = try await applePay.authorize(request) { token in
+            do {
+                let paid = try await api.confirmApplePay(token, clientSecret: secret, publishableKey: key)
+                if !paid { log.error("Apple Pay was not completed: the card needs further authentication, which is not supported yet") }
+                return paid
+            } catch {
+                log.error("Apple Pay could not be confirmed: \(error.localizedDescription)")
+                return false
+            }
+        }
+        switch outcome {
+        case .cancelled: return .cancelled
+        case .failed: return .failed(status: "failed")
+        case .paid: return try await watch(timeout: Self.awaitCustomerTimeout, closed: ClosedFlag(), check: check) ?? .pending(paymentID: payment.id)
         }
     }
 

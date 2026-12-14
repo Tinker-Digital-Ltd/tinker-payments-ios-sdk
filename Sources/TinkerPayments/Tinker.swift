@@ -14,11 +14,12 @@ public final class Tinker: @unchecked Sendable {
 
     /// Starts the SDK with an anonymous customer and begins listening for App Store transactions.
     /// `baseURL` overrides the API host, for example `http://localhost:8080` for a local backend.
-    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic) {
-        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel)
+    /// `applePayMerchantID` turns on Apple Pay in `paymentMethods()` and `pay`.
+    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic, applePayMerchantID: String? = nil) {
+        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock()) {
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay()) {
         guard publicKey.hasPrefix("pk_") else {
             let reason = "The Tinker public key is invalid: it must start with pk_test_ (sandbox) or pk_live_ (live). Copy it from the app's page in the Tinker dashboard."
             Log(level: logLevel).error(reason)
@@ -33,7 +34,7 @@ public final class Tinker: @unchecked Sendable {
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
             tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
-            sheet: sheet, clock: clock, log: Log(level: logLevel), publish: { [updates] in updates.send($0) })
+            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
         self.engine = engine
@@ -105,7 +106,8 @@ public final class Tinker: @unchecked Sendable {
     }
 
     /// The Tinker Pay methods (card, mobile money, bank...) available for a currency and country.
-    /// Wallet methods are left out. Needs a signed-in customer.
+    /// `apple_pay` is included when `applePayMerchantID` is set and the device can pay with it; `google_pay` is always left out.
+    /// Needs a signed-in customer.
     public func paymentMethods(currency: String? = nil, country: String? = nil) async throws -> [PaymentMethod] {
         try await current().paymentMethods(currency: currency, country: country)
     }

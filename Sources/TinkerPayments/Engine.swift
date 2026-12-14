@@ -7,7 +7,7 @@ actor Engine {
     private static let anonymousIDKey = "com.tinkerpayments.anonymous_id"
     private static let customerInfoKey = "com.tinkerpayments.customer_info."
 
-    private let api: APIClient
+    let api: APIClient
     private let store: StoreKitClient
     private let defaults: UserDefaults
     let log: Log
@@ -16,6 +16,8 @@ actor Engine {
     private let tokens: TokenStore
     let sheet: PaymentSheet
     let clock: PaymentClock
+    let applePay: ApplePaySheet
+    let applePayMerchantID: String?
     private var anonymousID: String
     private(set) var token: String?
     private var tokenProvider: TokenProvider?
@@ -25,6 +27,7 @@ actor Engine {
 
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
+        applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil,
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
         self.api = api
@@ -36,6 +39,8 @@ actor Engine {
         self.tokens = tokens
         self.sheet = sheet
         self.clock = clock
+        self.applePay = applePay
+        self.applePayMerchantID = applePayMerchantID
         token = tokens.load()
         anonymousID = defaults.string(forKey: Self.anonymousIDKey) ?? Self.newAnonymousID()
         defaults.set(anonymousID, forKey: Self.anonymousIDKey)

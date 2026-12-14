@@ -19,7 +19,7 @@ public enum TinkerError: Error, LocalizedError {
     case loginRequired
     /// The product must be bought with the App Store.
     case useStoreBilling
-    /// Wallet payment methods are not supported in this version.
+    /// Google Pay is not available on iOS.
     case walletNotSupported
 
     public var errorDescription: String? {
@@ -43,7 +43,7 @@ public enum TinkerError: Error, LocalizedError {
         case .useStoreBilling:
             return "This product must be bought with purchase(_:) inside the app, or the merchant must allow Tinker Pay for digital products in Purchase rules in the Tinker dashboard."
         case .walletNotSupported:
-            return "Wallet payment methods (Apple Pay, Google Pay) are not supported in this version. Use a method from paymentMethods(), which leaves them out."
+            return "Google Pay is not available on iOS. Use a method from paymentMethods(), which leaves it out."
         case .store(let error):
             return "StoreKit failed: \(error.localizedDescription)"
         }

@@ -146,6 +146,24 @@ final class FakeSheet: PaymentSheet, @unchecked Sendable {
     func closeByCustomer() { lock.withLock { onClose }?() }
 }
 
+final class FakeApplePay: ApplePaySheet, @unchecked Sendable {
+    var available = true
+    var cancels = false
+    private let lock = NSLock()
+    private(set) var requests: [ApplePayRequest] = []
+    private(set) var completedWith: Bool?
+
+    func canMakePayments() -> Bool { available }
+
+    @MainActor func authorize(_ request: ApplePayRequest, confirm: @escaping @Sendable (ApplePayToken) async -> Bool) async throws -> ApplePayOutcome {
+        lock.withLock { requests.append(request) }
+        if cancels { return .cancelled }
+        let paid = await confirm(ApplePayToken(paymentData: Data("{\"data\":1}".utf8), instrumentName: "Visa 1111", network: "Visa", transactionID: "tx1"))
+        lock.withLock { completedWith = paid }
+        return paid ? .paid : .failed
+    }
+}
+
 final class FakeClock: PaymentClock, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var sleeps: [TimeInterval] = []
@@ -166,11 +184,12 @@ func makeDefaults() -> UserDefaults {
 
 func makeEngine(
     _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(), sheet: PaymentSheet = FakeSheet(), clock: PaymentClock = FakeClock(),
+    applePay: ApplePaySheet = FakeApplePay(), applePayMerchantID: String? = nil,
     now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
 ) -> Engine {
     Engine(
         api: APIClient(publicKey: "pk_test_abc", baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens, sheet: sheet, clock: clock,
-        log: Log(level: .off), now: now, publish: publish)
+        log: Log(level: .off), applePay: applePay, applePayMerchantID: applePayMerchantID, now: now, publish: publish)
 }
 
 func loadPackage(_ identifier: String, engine: Engine, transport: StubTransport) async throws -> Package {
