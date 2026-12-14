@@ -213,12 +213,12 @@ func makeDefaults() -> UserDefaults {
 func makeEngine(
     _ transport: StubTransport, _ store: FakeStore, defaults: UserDefaults = makeDefaults(), tokens: TokenStore = InMemoryTokenStore(), sheet: PaymentSheet = FakeSheet(), clock: PaymentClock = FakeClock(),
     applePay: ApplePaySheet = FakeApplePay(), applePayMerchantID: String? = nil,
-    publicKey: String = "pk_live_abc", testStore: TestStorePrompt = FakeTestStore(),
+    publicKey: String = "pk_live_abc", paywallBaseURL: URL? = nil, logLevel: LogLevel = .off, testStore: TestStorePrompt = FakeTestStore(),
     now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void = { _ in }
 ) -> Engine {
     Engine(
         api: APIClient(publicKey: publicKey, baseURL: nil, transport: transport), store: store, defaults: defaults, tokens: tokens, sheet: sheet, clock: clock,
-        log: Log(level: .off), applePay: applePay, applePayMerchantID: applePayMerchantID, testStore: testStore, now: now, publish: publish)
+        log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, paywallBaseURL: paywallBaseURL, testStore: testStore, now: now, publish: publish)
 }
 
 func loadPackage(_ identifier: String, engine: Engine, transport: StubTransport) async throws -> Package {

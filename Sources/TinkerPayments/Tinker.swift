@@ -16,12 +16,13 @@ public final class Tinker: @unchecked Sendable {
     /// Starts the SDK with an anonymous customer and begins listening for App Store transactions.
     /// `baseURL` overrides the API host, for example `http://localhost:8080` for a local backend.
     /// `applePayMerchantID` turns on Apple Pay in `paymentMethods()` and `pay`.
-    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic, applePayMerchantID: String? = nil) {
-        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID)
+    /// `paywallBaseURL` overrides the site that hosts the paywall (default `https://tinkerpayments.com`).
+    public static func configure(publicKey: String, baseURL: URL? = nil, logLevel: LogLevel = .automatic, applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil) {
+        shared.configure(publicKey: publicKey, baseURL: baseURL, logLevel: logLevel, applePayMerchantID: applePayMerchantID, paywallBaseURL: paywallBaseURL)
     }
 
-    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
-        let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID]
+    func configure(publicKey: String, baseURL: URL?, logLevel: LogLevel, applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil, store: StoreKitClient = LiveStoreKit(), tokens: TokenStore? = nil, sheet: PaymentSheet = LiveSheet(), clock: PaymentClock = LiveClock(), applePay: ApplePaySheet = LiveApplePay(), testStore: TestStorePrompt = LiveTestStorePrompt()) {
+        let options = [publicKey, baseURL?.absoluteString, "\(logLevel)", applePayMerchantID, paywallBaseURL?.absoluteString]
         lock.lock()
         let unchanged = engine != nil && self.options == options
         let keyChanged = (self.options?.first ?? nil) != publicKey
@@ -43,7 +44,7 @@ public final class Tinker: @unchecked Sendable {
         let engine = Engine(
             api: APIClient(publicKey: publicKey, baseURL: baseURL), store: store, defaults: .standard,
             tokens: tokens ?? KeychainTokenStore(account: "customer_token." + publicKey),
-            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, testStore: testStore, publish: { [updates] in updates.send($0) })
+            sheet: sheet, clock: clock, log: Log(level: logLevel), applePay: applePay, applePayMerchantID: applePayMerchantID, paywallBaseURL: paywallBaseURL, testStore: testStore, publish: { [updates] in updates.send($0) })
         lock.lock()
         let previous = self.engine
         self.engine = engine

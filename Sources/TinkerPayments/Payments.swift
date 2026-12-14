@@ -154,10 +154,11 @@ extension Engine {
 
     func presentPaywall(offering: String?) async throws -> CustomerInfo {
         try requireLogin()
-        var components = URLComponents(string: "https://tinkerpayments.com/paywall")!
+        var components = URLComponents(string: paywallBaseURL + "/paywall")!
         components.percentEncodedQueryItems = [
-            ("pk", api.publicKey), ("token", token), ("return_url", "https://tinkerpayments.com/pay/return"), ("offering", offering)
+            ("pk", api.publicKey), ("return_url", paywallBaseURL + "/pay/return"), ("offering", offering)
         ].compactMap { name, value in value.map { URLQueryItem(name: name, value: Self.pathComponent($0)) } }
+        components.percentEncodedFragment = "token=" + Self.pathComponent(token ?? "")
         let url = components.url!
         let sheet = sheet
         try await exclusivelyPresenting {

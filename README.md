@@ -138,7 +138,7 @@ Without `applePayMerchantID`, `pay` with Apple Pay throws `TinkerError.notConfig
 let info = try await Tinker.shared.presentPaywall(offering: "default")   // nil: the current offering
 ```
 
-Opens Tinker's hosted paywall in the in-app Safari sheet and returns the refreshed customer info when the customer closes it. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`. Purchases there are Tinker Pay payments, so the App Store rules for digital goods apply as for `pay`.
+The page opens at `https://tinkerpayments.com/paywall` for every key, with the customer token in the URL fragment so it never reaches a server or a `Referer` header. Pass `paywallBaseURL:` to `Tinker.configure` to open another site, for example `URL(string: "http://localhost:3000")`. Opens Tinker's hosted paywall in the in-app Safari sheet and returns the refreshed customer info when the customer closes it. Needs a signed-in customer (`logIn`); anonymous customers get `TinkerError.loginRequired`. Purchases there are Tinker Pay payments, so the App Store rules for digital goods apply as for `pay`.
 
 ## Logging
 

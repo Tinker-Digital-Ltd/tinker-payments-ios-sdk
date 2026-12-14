@@ -152,7 +152,9 @@ final class ReviewFixesTests: XCTestCase {
         let items = URLComponents(url: sheet.presented[0], resolvingAgainstBaseURL: false)!.queryItems!
         XCTAssertEqual(sheet.presented[0].path, "/paywall")
         XCTAssertEqual(items.first { $0.name == "pk" }?.value, "pk_test_abc")
-        XCTAssertEqual(items.first { $0.name == "token" }?.value, "tok")
+        XCTAssertNil(items.first { $0.name == "token" })
+        XCTAssertEqual(sheet.presented[0].fragment, "token=tok")
+        XCTAssertEqual(sheet.presented[0].host, "tinkerpayments.com")
         XCTAssertEqual(items.first { $0.name == "offering" }?.value, "default")
         XCTAssertNotNil(items.first { $0.name == "return_url" })
         XCTAssertTrue(transport.requests(to: "GET client/customer").isEmpty)

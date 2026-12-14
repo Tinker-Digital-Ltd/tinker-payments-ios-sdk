@@ -25,6 +25,7 @@ actor Engine {
     let clock: PaymentClock
     let applePay: ApplePaySheet
     let applePayMerchantID: String?
+    let paywallBaseURL: String
     private let testStore: TestStorePrompt
     private let anonymousIDKey: String
     private var anonymousID: String
@@ -58,7 +59,7 @@ actor Engine {
 
     init(
         api: APIClient, store: StoreKitClient, defaults: UserDefaults, tokens: TokenStore, sheet: PaymentSheet, clock: PaymentClock, log: Log,
-        applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil,
+        applePay: ApplePaySheet = LiveApplePay(), applePayMerchantID: String? = nil, paywallBaseURL: URL? = nil,
         testStore: TestStorePrompt = LiveTestStorePrompt(),
         now: @escaping @Sendable () -> Date = { Date() }, publish: @escaping @Sendable (CustomerInfo) -> Void
     ) {
@@ -73,6 +74,7 @@ actor Engine {
         self.clock = clock
         self.applePay = applePay
         self.applePayMerchantID = applePayMerchantID
+        self.paywallBaseURL = (paywallBaseURL?.absoluteString ?? "https://tinkerpayments.com").replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
         self.testStore = testStore
         anonymousIDKey = Self.legacyAnonymousIDKey + "." + api.publicKey
         if let scoped = defaults.string(forKey: anonymousIDKey) {
