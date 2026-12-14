@@ -245,6 +245,10 @@ public struct Package: Codable, Sendable {
     /// True when the sandbox test store sells this package: a `pk_test_` key and no App Store product.
     public internal(set) var isTestStore = false
     public var storeProductID: String? { product.storeProductIDs["APP_STORE"] }
+    /// The price to show: the App Store's localised price, or Tinker's price for a test store package. Nil when unavailable.
+    public var displayPrice: String? {
+        storeProduct?.displayPrice ?? (isTestStore ? (price ?? product.price).formatted(.currency(code: currency ?? product.currency)) : nil)
+    }
 
     enum CodingKeys: String, CodingKey {
         case identifier
@@ -259,13 +263,13 @@ public struct Package: Codable, Sendable {
         case isAvailable = "is_available"
     }
 
-    /// Encodes the backend shape plus `store_price` (the localised App Store price, or null) and `is_available`.
+    /// Encodes the backend shape plus `store_price` (`displayPrice`, or null) and `is_available`.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: EncodingKeys.self)
         try c.encode(identifier, forKey: .identifier)
         try c.encodeNullable(billingPeriod, forKey: .billingPeriod)
         try c.encode(product, forKey: .product)
-        try c.encodeNullable(storeProduct?.displayPrice, forKey: .storePrice)
+        try c.encodeNullable(displayPrice, forKey: .storePrice)
         try c.encode(isAvailable, forKey: .isAvailable)
     }
 }

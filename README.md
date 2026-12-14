@@ -39,7 +39,7 @@ Show the localised price from the App Store product:
 
 ```swift
 for package in offerings.current?.packages ?? [] {
-    Text(package.storeProduct?.displayPrice ?? "Unavailable")   // nil when the App Store did not return it
+    Text(package.displayPrice ?? "Unavailable")   // nil when the package cannot be bought
 }
 ```
 

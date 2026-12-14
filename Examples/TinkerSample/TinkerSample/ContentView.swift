@@ -96,7 +96,7 @@ struct ContentView: View {
                                     }
                                 }
                                 Spacer()
-                                Button(package.storeProduct?.displayPrice ?? "Unavailable") {
+                                Button(package.displayPrice ?? "Unavailable") {
                                     Task { await model.buy(package) }
                                 }
                                 .disabled(!package.isAvailable)
