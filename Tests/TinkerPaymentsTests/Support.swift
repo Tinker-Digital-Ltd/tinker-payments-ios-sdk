@@ -99,6 +99,7 @@ final class FakeStore: StoreKitClient, @unchecked Sendable {
     var entitlements: [StoreTransaction] = []
     var unfinishedList: [StoreTransaction] = []
     var productList: [Product] = []
+    var productsError: Error?
     private(set) var purchased: [(productID: String, token: UUID)] = []
     private var continuation: AsyncStream<StoreTransaction>.Continuation?
     let recorder: Recorder
@@ -111,7 +112,10 @@ final class FakeStore: StoreKitClient, @unchecked Sendable {
 
     func emit(_ transaction: StoreTransaction) { continuation?.yield(transaction) }
 
-    func products(for ids: [String]) async throws -> [Product] { productList }
+    func products(for ids: [String]) async throws -> [Product] {
+        if let productsError { throw productsError }
+        return productList
+    }
 
     func purchase(productID: String, package: String, appAccountToken: UUID) async throws -> StorePurchaseOutcome {
         lock.withLock { purchased.append((productID, appAccountToken)) }

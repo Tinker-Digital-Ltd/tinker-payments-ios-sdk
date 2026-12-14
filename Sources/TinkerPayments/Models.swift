@@ -256,8 +256,18 @@ public struct Package: Codable, Sendable {
         case product, price, currency
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: EncodingKeys.self)
+        identifier = try c.decode(String.self, forKey: .identifier)
+        billingPeriod = try c.decodeIfPresent(String.self, forKey: .billingPeriod)
+        product = try c.decode(TinkerProduct.self, forKey: .product)
+        price = try c.decodeIfPresent(Double.self, forKey: .price)
+        currency = try c.decodeIfPresent(String.self, forKey: .currency)
+        offeringIdentifier = try c.decodeIfPresent(String.self, forKey: .offeringIdentifier) ?? ""
+    }
+
     private enum EncodingKeys: String, CodingKey {
-        case identifier, product
+        case identifier, product, price, currency
         case billingPeriod = "billing_period"
         case storePrice = "store_price"
         case isAvailable = "is_available"

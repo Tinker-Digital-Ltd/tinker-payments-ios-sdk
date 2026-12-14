@@ -24,7 +24,16 @@ actor Engine {
     private var anonymousID: String
     private var identity = 0
     private var retries: [String: Task<Void, Never>] = [:]
-    private(set) var token: String?
+    private var loadedToken: String?
+    private(set) var token: String? {
+        get {
+            if loadedToken == nil { loadedToken = tokens.load() }
+            return loadedToken
+        }
+        set { loadedToken = newValue }
+    }
+    private var refreshing: Task<String, Error>?
+    private var stopped = false
     private var tokenProvider: TokenProvider?
     private var reportedProducts: Set<String> = []
     private var listener: Task<Void, Never>?
@@ -48,7 +57,6 @@ actor Engine {
         self.applePay = applePay
         self.applePayMerchantID = applePayMerchantID
         self.testStore = testStore
-        token = tokens.load()
         anonymousIDKey = Self.legacyAnonymousIDKey + "." + api.publicKey
         if let scoped = defaults.string(forKey: anonymousIDKey) {
             anonymousID = scoped
@@ -64,7 +72,7 @@ actor Engine {
     private static func newAnonymousID() -> String { "$anonymous:" + UUID().uuidString.lowercased() }
 
     func start() {
-        guard listener == nil else { return }
+        guard listener == nil, !stopped else { return }
         let updates = store.updates()
         listener = Task { [weak self] in
             for await transaction in updates { await self?.handleUpdate(transaction) }
@@ -72,6 +80,7 @@ actor Engine {
     }
 
     func stop() {
+        stopped = true
         listener?.cancel()
         listener = nil
         cancelRetries()
@@ -100,10 +109,13 @@ actor Engine {
     }
 
     private func performLogIn(_ customerToken: String) async throws -> CustomerInfo {
+        let started = identity
         let info: CustomerInfo = try await api.request(
             "POST", "client/login", token: customerToken, anonymousID: anonymousID)
+        guard started == identity else { throw CancellationError() }
         token = customerToken
         identity += 1
+        loadedOfferings = nil
         tokens.save(customerToken)
         return remember(info)
     }
@@ -114,6 +126,7 @@ actor Engine {
         tokenProvider = nil
         tokens.save(nil)
         identity += 1
+        loadedOfferings = nil
         cancelRetries()
         anonymousID = Self.newAnonymousID()
         defaults.set(anonymousID, forKey: anonymousIDKey)
@@ -147,20 +160,26 @@ actor Engine {
     }
 
     func offerings() async throws -> CustomerOfferings {
+        let started = identity
+        let loaded = try await loadOfferings()
+        if started == identity { loadedOfferings = loaded }
+        return loaded
+    }
+
+    private func loadOfferings() async throws -> CustomerOfferings {
         var result: CustomerOfferings = try await send("GET", "client/offerings")
         var ids: [String] = []
         for case let id? in result.offerings.flatMap(\.packages).map(\.storeProductID) where !ids.contains(id) {
             ids.append(id)
         }
-        guard !ids.isEmpty else { loadedOfferings = attach([:], to: result); return loadedOfferings! }
+        guard !ids.isEmpty else { return attach([:], to: result) }
 
         let products: [Product]
         do {
             products = try await store.products(for: ids)
         } catch {
             log.error("The App Store could not be queried for products: \(error.localizedDescription)")
-            loadedOfferings = attach([:], to: result)
-            return loadedOfferings!
+            return attach([:], to: result, appStoreReachable: false)
         }
         let found = Dictionary(products.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         result = attach(found, to: result)
@@ -169,7 +188,6 @@ actor Engine {
             log.error(TinkerError.productUnavailable(productID: package.storeProductID, package: package.identifier).localizedDescription)
         }
         report(found: ids.filter { found[$0] != nil }, missing: missing)
-        loadedOfferings = result
         return result
     }
 
@@ -200,10 +218,10 @@ actor Engine {
             do {
                 info = try await post(transaction, offering: package.offeringIdentifier)
             } catch {
-                retryLater(transaction, offering: package.offeringIdentifier)
+                if !Self.isPermanent(error) { retryLater(transaction, offering: package.offeringIdentifier) }
                 throw error
             }
-            await transaction.finish()
+            await finish(transaction)
             return .success(info)
         }
     }
@@ -249,11 +267,11 @@ actor Engine {
     private func sync(_ transaction: StoreTransaction, offering: String?) async -> Bool {
         do {
             _ = try await post(transaction, offering: offering)
-            await transaction.finish()
+            await finish(transaction)
             return true
         } catch {
             log.error("Could not send a transaction to Tinker; it is retried: \(error.localizedDescription)")
-            return (error as? TinkerError)?.apiCode.map(Self.permanentlyInvalid.contains) == true
+            return Self.isPermanent(error)
         }
     }
 
@@ -272,14 +290,25 @@ actor Engine {
 
     private static let permanentlyInvalid: Set<String> = ["INVALID_STORE_TRANSACTION", "BUNDLE_ID_MISMATCH"]
 
+    private static func isPermanent(_ error: Error) -> Bool {
+        (error as? TinkerError)?.apiCode.map(permanentlyInvalid.contains) == true
+    }
+
+    private func finish(_ transaction: StoreTransaction) async {
+        retries.removeValue(forKey: transaction.jws)?.cancel()
+        await transaction.finish()
+    }
+
     private func post(_ transaction: StoreTransaction, offering: String?) async throws -> CustomerInfo {
         var body: [String: Any] = ["store": "APP_STORE", "signed_transaction": transaction.jws]
         if let offering, !offering.isEmpty { body["presented_offering_id"] = offering }
         do {
             return try await sendCustomer("POST", "client/purchases", body: body)
-        } catch let error as TinkerError where error.apiCode.map(Self.permanentlyInvalid.contains) == true {
-            log.error("Finishing a transaction Tinker will never accept: \(error.localizedDescription)")
-            await transaction.finish()
+        } catch {
+            if Self.isPermanent(error) {
+                log.error("Finishing a transaction Tinker will never accept: \(error.localizedDescription)")
+                await finish(transaction)
+            }
             throw error
         }
     }
@@ -293,17 +322,33 @@ actor Engine {
     func send<T: Decodable & Sendable>(
         _ method: String, _ path: String, body: [String: Any]? = nil, headers: [String: String] = [:]
     ) async throws -> T {
+        let started = identity
+        let used = token
         do {
-            return try await api.request(method, path, body: body, headers: headers, token: token, anonymousID: token == nil ? anonymousID : nil)
-        } catch let error as TinkerError where error.httpStatus == 401 && token != nil && tokenProvider != nil {
-            let fresh = try await tokenProvider!()
-            token = fresh
-            tokens.save(fresh)
+            return try await api.request(method, path, body: body, headers: headers, token: used, anonymousID: used == nil ? anonymousID : nil)
+        } catch let error as TinkerError where error.httpStatus == 401 && used != nil && tokenProvider != nil {
+            let fresh = try await refreshedToken(replacing: used!)
+            guard started == identity else { throw CancellationError() }
             return try await api.request(method, path, body: body, headers: headers, token: fresh, anonymousID: nil)
         }
     }
 
-    private func attach(_ products: [String: Product], to offerings: CustomerOfferings) -> CustomerOfferings {
+    private func refreshedToken(replacing stale: String) async throws -> String {
+        if let current = token, current != stale { return current }
+        if let refreshing { return try await refreshing.value }
+        let started = identity
+        let provider = tokenProvider!
+        let task = Task { try await provider() }
+        refreshing = task
+        defer { refreshing = nil }
+        let fresh = try await task.value
+        guard started == identity else { throw CancellationError() }
+        token = fresh
+        tokens.save(fresh)
+        return fresh
+    }
+
+    private func attach(_ products: [String: Product], to offerings: CustomerOfferings, appStoreReachable: Bool = true) -> CustomerOfferings {
         var offerings = offerings
         offerings.offerings = offerings.offerings.map { offering in
             var offering = offering
@@ -311,7 +356,7 @@ actor Engine {
                 var package = package
                 package.offeringIdentifier = offering.identifier
                 package.storeProduct = package.storeProductID.flatMap { products[$0] }
-                package.isTestStore = api.publicKey.hasPrefix("pk_test_") && package.storeProduct == nil
+                package.isTestStore = appStoreReachable && api.publicKey.hasPrefix("pk_test_") && package.storeProduct == nil
                 return package
             }
             return offering

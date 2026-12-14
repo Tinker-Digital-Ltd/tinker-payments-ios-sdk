@@ -63,7 +63,7 @@ struct APIClient: Sendable {
         }
         return try Self.decode(
             data, status: response.statusCode,
-            retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init))
+            retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
     }
 
     private struct Envelope<T: Decodable>: Decodable {

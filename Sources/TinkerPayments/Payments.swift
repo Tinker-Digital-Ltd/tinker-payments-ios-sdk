@@ -102,6 +102,17 @@ private struct ClientPayment: Decodable, Sendable {
     let entitlementIDs: [String]
     let nextAction: NextAction?
 
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        type = try c.decode(String.self, forKey: .type)
+        status = try c.decode(String.self, forKey: .status)
+        amount = try c.decodeIfPresent(Decimal.self, forKey: .amount)
+        currency = try c.decodeIfPresent(String.self, forKey: .currency)
+        entitlementIDs = try c.decodeIfPresent([String].self, forKey: .entitlementIDs) ?? []
+        nextAction = try c.decodeIfPresent(NextAction.self, forKey: .nextAction)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, type, status, amount, currency
         case entitlementIDs = "entitlement_ids"
@@ -146,10 +157,9 @@ extension Engine {
     func presentPaywall(offering: String?) async throws -> CustomerInfo {
         try requireLogin()
         var components = URLComponents(string: "https://tinkerpayments.com/paywall")!
-        components.queryItems = [
-            URLQueryItem(name: "pk", value: api.publicKey), URLQueryItem(name: "token", value: token),
-            URLQueryItem(name: "return_url", value: "https://tinkerpayments.com/pay/return")
-        ] + (offering.map { [URLQueryItem(name: "offering", value: $0)] } ?? [])
+        components.percentEncodedQueryItems = [
+            ("pk", api.publicKey), ("token", token), ("return_url", "https://tinkerpayments.com/pay/return"), ("offering", offering)
+        ].compactMap { name, value in value.map { URLQueryItem(name: name, value: Self.pathComponent($0)) } }
         let url = components.url!
         let sheet = sheet
         await withCheckedContinuation { continuation in
@@ -266,7 +276,7 @@ extension Engine {
                 switch error {
                 case .network: break
                 case .api(_, _, let status, _, let retryAfter) where status == 429 || status >= 500:
-                    pause = retryAfter ?? pause
+                    pause = min(retryAfter ?? pause, 30)
                 default: throw error
                 }
             }
